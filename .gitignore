@@ -15,5 +15,5 @@ wheels/
 .*.kate-swp
 *.kate-swp
 
-# Temp Bash scripts
-temp-scripts
+# Temp Bash Test scripts
+temp-test
