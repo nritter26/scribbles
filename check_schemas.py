@@ -7,6 +7,7 @@ cases = [
     ("ok mnist",  {"config": {"type": "mnist_mlp", "epochs": 3, "batch_size": 64}}),
     ("typo",      {"config": {"type": "fake", "stpes": 5}}),
     ("bad type",  {"config": {"type": "nope"}}),
+    ("ok gpu", {"config": {"type": "gpu_demo","epochs": 3,"batch_size": 256, "steps_per_epoch": 100}}),
 ]
 
 for name, payload in cases:
