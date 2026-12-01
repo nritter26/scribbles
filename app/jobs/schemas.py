@@ -7,10 +7,12 @@ from pydantic import BaseModel, ConfigDict, Field
 
 class JobStatus(StrEnum):
     QUEUED = "QUEUED"
+    SUBMITTING = "SUBMITTING"
     RUNNING = "RUNNING"
     SUCCEEDED = "SUCCEEDED"
     FAILED = "FAILED"
     CANCELLED = "CANCELLED"
+
 
 
 class FakeConfig(BaseModel):

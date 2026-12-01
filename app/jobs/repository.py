@@ -1,69 +1,130 @@
 from psycopg.types.json import Jsonb
 
 
-def create_job(conn, config: dict) -> dict:
+# CRUD
+
+def create_job(conn, config: dict):
     return conn.execute(
-        "INSERT INTO jobs (config) VALUES (%s) RETURNING *",
+        """
+        INSERT INTO jobs (config)
+        VALUES (%s)
+        RETURNING *
+        """,
         (Jsonb(config),),
     ).fetchone()
 
 
-def get_job(conn, job_id: int) -> dict | None:
+def get_job(conn, job_id: int):
     return conn.execute(
-        "SELECT * FROM jobs WHERE job_id = %s",
+        """
+        SELECT *
+        FROM jobs
+        WHERE job_id = %s
+        """,
         (job_id,),
     ).fetchone()
 
 
-def list_jobs(conn, status: str | None = None, limit: int = 50, offset: int = 0) -> list[dict]:
+def list_jobs(
+    conn,
+    status: str | None = None,
+    limit: int = 50,
+    offset: int = 0,
+):
     return conn.execute(
-        "SELECT * FROM jobs "
-        "WHERE (%(status)s::job_status IS NULL OR job_status = %(status)s::job_status) "
-        "ORDER BY created_at DESC "
-        "LIMIT %(limit)s OFFSET %(offset)s",
-        {"status": status, "limit": limit, "offset": offset},
+        """
+        SELECT *
+        FROM jobs
+        WHERE (
+            %(status)s::job_status IS NULL
+            OR job_status = %(status)s::job_status
+        )
+        ORDER BY created_at DESC
+        LIMIT %(limit)s
+        OFFSET %(offset)s
+        """,
+        {
+            "status": status,
+            "limit": limit,
+            "offset": offset,
+        },
     ).fetchall()
 
-def finish_job(
-    conn, job_id: int, status: str, error: str | None = None
-) -> dict[str, Any] | None:
+
+# Lifecycle
+
+def claim_job_for_submission(conn):
     return conn.execute(
         """
-        UPDATE jobs
-        SET job_status = %(status)s::job_status,
-            error = %(error)s,
-            finished_at = now()
-        WHERE job_id = %(job_id)s
-          AND job_status = 'RUNNING'
-        RETURNING *
-        """,
-        {"status": status, "error": error, "job_id": job_id},
-    ).fetchone()
-
-def fail_stale_running(conn) -> int:
-    cur = conn.execute(
-        """
-        UPDATE jobs
-        SET job_status = 'FAILED',
-            error = 'worker restarted',
-            finished_at = now()
-        WHERE job_status = 'RUNNING'
-        """
-    )
-    return cur.rowcount
-
-def claim_next_job(conn) -> dict[str, Any] | None:
-    return conn.execute(
-        """
-        UPDATE jobs
-        SET job_status = 'RUNNING', started_at = now()
-        WHERE job_id = (
-            SELECT job_id FROM jobs
+        WITH next_job AS (
+            SELECT job_id
+            FROM jobs
             WHERE job_status = 'QUEUED'
             ORDER BY created_at, job_id
             LIMIT 1
             FOR UPDATE SKIP LOCKED
         )
-        RETURNING *
+        UPDATE jobs
+        SET job_status = 'SUBMITTING'
+        FROM next_job
+        WHERE jobs.job_id = next_job.job_id
+        RETURNING jobs.*
         """
+    ).fetchone()
+
+
+def mark_job_running(conn, job_id: int):
+    return conn.execute(
+        """
+        UPDATE jobs
+        SET job_status = 'RUNNING',
+            started_at = now()
+        WHERE job_id = %s
+          AND job_status = 'SUBMITTING'
+        RETURNING *
+        """,
+        (job_id,),
+    ).fetchone()
+
+
+def mark_job_succeeded(conn, job_id: int):
+    return conn.execute(
+        """
+        UPDATE jobs
+        SET job_status = 'SUCCEEDED',
+            finished_at = now()
+        WHERE job_id = %s
+          AND job_status = 'RUNNING'
+        RETURNING *
+        """,
+        (job_id,),
+    ).fetchone()
+
+
+def mark_job_failed(conn, job_id: int, error: str):
+    return conn.execute(
+        """
+        UPDATE jobs
+        SET job_status = 'FAILED',
+            error = %s,
+            finished_at = now()
+        WHERE job_id = %s
+          AND job_status IN ('SUBMITTING', 'RUNNING')
+        RETURNING *
+        """,
+        (error, job_id),
+    ).fetchone()
+
+
+def mark_job_cancelled(conn, job_id: int):
+    return conn.execute(
+        """
+        UPDATE jobs
+        SET job_status = 'CANCELLED',
+            finished_at = now()
+        WHERE job_id = %s
+          AND job_status IN ('QUEUED', 'SUBMITTING', 'RUNNING')
+        RETURNING *
+        """,
+        (job_id,),
     ).fetchone()
