@@ -54,12 +54,25 @@ def list_jobs(
 # Lifecycle
 
 def claim_job_for_submission(conn):
+
+    lock = conn.execute(
+        "SELECT pg_try_advisory_xact_lock(740001001) AS acquired"
+    ).fetchone()
+
+    if not lock["acquired"]:
+        return None
+
     return conn.execute(
         """
         WITH next_job AS (
             SELECT job_id
             FROM jobs
             WHERE job_status = 'QUEUED'
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM jobs
+                  WHERE job_status IN ('SUBMITTING', 'RUNNING')
+              )
             ORDER BY created_at, job_id
             LIMIT 1
             FOR UPDATE SKIP LOCKED

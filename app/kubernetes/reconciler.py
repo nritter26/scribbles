@@ -37,6 +37,9 @@ def reconcile_once(conn):
     # end the SELECT transaction before making Kubernetes API calls
     conn.commit()
 
+    if not jobs:
+        return
+
     batch_api = get_batch_api()
 
     for db_job in jobs:

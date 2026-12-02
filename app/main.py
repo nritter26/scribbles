@@ -10,7 +10,7 @@ from fastapi import FastAPI
 
 from app.database import pool
 from app.jobs.router import router as jobs_router
-from app.kubernetes.reconciler import run_reconciliation_loop
+from app.kubernetes.controller import run_job_controller_loop
 
 
 @asynccontextmanager
@@ -21,7 +21,7 @@ async def lifespan(app: FastAPI):
 
     reconciler_task = asyncio.create_task(
         asyncio.to_thread(
-            run_reconciliation_loop,
+            run_job_controller_loop,
             stop_event,
             pool,
         )
