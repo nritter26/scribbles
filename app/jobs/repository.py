@@ -65,7 +65,8 @@ def claim_job_for_submission(conn):
             FOR UPDATE SKIP LOCKED
         )
         UPDATE jobs
-        SET job_status = 'SUBMITTING'
+        SET job_status = 'SUBMITTING',
+            updated_at = NOW()
         FROM next_job
         WHERE jobs.job_id = next_job.job_id
         RETURNING jobs.*
@@ -78,7 +79,8 @@ def mark_job_running(conn, job_id: int):
         """
         UPDATE jobs
         SET job_status = 'RUNNING',
-            started_at = now()
+            started_at = NOW(),
+            updated_at = NOW()
         WHERE job_id = %s
           AND job_status = 'SUBMITTING'
         RETURNING *
@@ -92,9 +94,11 @@ def mark_job_succeeded(conn, job_id: int):
         """
         UPDATE jobs
         SET job_status = 'SUCCEEDED',
-            finished_at = now()
+            started_at = COALESCE(started_at, now()),
+            finished_at = now(),
+            updated_at = NOW()
         WHERE job_id = %s
-          AND job_status = 'RUNNING'
+          AND job_status IN ('SUBMITTING', 'RUNNING')
         RETURNING *
         """,
         (job_id,),
@@ -107,7 +111,8 @@ def mark_job_failed(conn, job_id: int, error: str):
         UPDATE jobs
         SET job_status = 'FAILED',
             error = %s,
-            finished_at = now()
+            finished_at = now(),
+            updated_at = NOW()
         WHERE job_id = %s
           AND job_status IN ('SUBMITTING', 'RUNNING')
         RETURNING *
@@ -121,10 +126,22 @@ def mark_job_cancelled(conn, job_id: int):
         """
         UPDATE jobs
         SET job_status = 'CANCELLED',
-            finished_at = now()
+            finished_at = now(),
+            updated_at = NOW()
         WHERE job_id = %s
           AND job_status IN ('QUEUED', 'SUBMITTING', 'RUNNING')
         RETURNING *
         """,
         (job_id,),
     ).fetchone()
+
+
+def list_reconcilable_jobs(conn):
+    return conn.execute(
+        """
+        SELECT *
+        FROM jobs
+        WHERE job_status IN ('SUBMITTING', 'RUNNING')
+        ORDER BY created_at
+        """
+    ).fetchall()

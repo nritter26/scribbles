@@ -60,5 +60,5 @@ class JobResponse(BaseModel):
     mlflow_run_id: str | None = None
     created_at: datetime
     started_at: datetime | None = None
+    updated_at: datetime | None = None
     finished_at: datetime | None = None
-
