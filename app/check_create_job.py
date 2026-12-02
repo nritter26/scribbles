@@ -23,12 +23,12 @@ def main():
         os.environ["DATABASE_URL"],
         row_factory=dict_row,
     ) as conn:
-        # 1. Create the database record.
+        # create the database record
         db_job = repository.create_job(conn, config)
         job_id = db_job["job_id"]
         print(f"Created database job: {job_id}")
 
-        # 2. Mark it as submitting.
+        # mark it as submitting
 
         conn.execute(
             """
@@ -43,7 +43,7 @@ def main():
         conn.commit()
 
         try:
-            # 3. Submit the same job ID to Kubernetes
+            # submit the same job ID to Kubernetes
             k8s_job = create_gpu_job(
                 job_id=job_id,
                 config=config,

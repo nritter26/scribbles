@@ -17,13 +17,6 @@ router = APIRouter(
 )
 
 
-@router.post("", response_model=JobResponse, status_code=status.HTTP_201_CREATED)
-def create_job(payload: JobCreate, conn=Depends(get_conn)):
-    row = repository.create_job(conn, payload.config.model_dump())
-    conn.commit()
-    return row
-
-
 @router.get("", response_model=list[JobResponse])
 def list_jobs(
     job_status: JobStatus | None = None,
@@ -64,7 +57,7 @@ def create_job(payload: JobCreate, conn=Depends(get_conn)):
             detail=str(exc),
         )
 
-    except RuntimeError as ex:
+    except RuntimeError as exc:
         raise HTTPException(
             status_code=502,
             detail=str(exc),

@@ -74,6 +74,22 @@ def claim_job_for_submission(conn):
     ).fetchone()
 
 
+def mark_job_submitting(conn, job_id: int):
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            UPDATE jobs
+            SET job_status = 'SUBMITTING',
+                updated_at = NOW()
+            WHERE job_id = %s
+              AND job_status = 'QUEUED'
+            RETURNING *
+            """,
+            (job_id,),
+        )
+        return cur.fetchone()
+
+
 def mark_job_running(conn, job_id: int):
     return conn.execute(
         """

@@ -4,6 +4,9 @@ from app.jobs import repository
 from app.kubernetes.client import get_batch_api
 from app.kubernetes.jobs import NAMESPACE
 
+import logging
+
+logger = logging.getLogger(__name__)
 
 def get_job_state(k8s_job):
     status = k8s_job.status
@@ -73,3 +76,22 @@ def reconcile_once(conn):
 
         if updated:
             conn.commit()
+
+def run_reconciliation_loop(
+    stop_event,
+    connection_pool,
+    interval: int = 5,
+):
+    logger.info("Job reconciliation loop started")
+
+    while not stop_event.is_set():
+        try:
+            with connection_pool.connection() as conn:
+                reconcile_once(conn)
+
+        except Exception:
+            logger.exception("Job reconciliation failed")
+
+        stop_event.wait(interval)
+
+    logger.info("Job reconciliation loop stopped")

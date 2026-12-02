@@ -15,6 +15,5 @@ pool = ConnectionPool(DATABASE_URL,
 )
 
 def get_conn():
-    """Fast API dependency: one pooled connection per request"""
     with pool.connection() as conn:
         yield conn

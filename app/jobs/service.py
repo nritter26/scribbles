@@ -11,14 +11,14 @@ def submit_job(conn, config: dict):
     if job_type not in SUPPORTED_TYPES:
         raise ValueError(f"Unsupported job type: {job_type}")
 
-    # Create database record
+    # create database record
     db_job = repository.create_job(conn, config)
     job_id = db_job["job_id"]
 
     conn.commit()
 
-    # Transition QUEUED -> SUBMITTING
-    updated = repository.claim_job_for_submission(conn)
+    # transition QUEUED -> SUBMITTING
+    updated = repository.mark_job_submitting(conn, job_id)
 
     if updated is None:
         conn.rollback()
@@ -26,7 +26,7 @@ def submit_job(conn, config: dict):
 
     conn.commit()
 
-    # Submit to Kubernetes
+    # submit to kubernetes
     try:
         create_gpu_job(
             job_id=job_id,
@@ -44,5 +44,7 @@ def submit_job(conn, config: dict):
             f"Kubernetes submission failed for job {job_id}: {exc}"
         ) from exc
 
-    # Return the latest database record
+    # return the latest database record
     return repository.get_job(conn, job_id)
+
+
