@@ -4,7 +4,7 @@ from pydantic import BaseModel
 from app.database import get_conn
 from app.jobs import repository
 from app.jobs.schemas import JobCreate, JobResponse, JobStatus
-
+from app.jobs import service
 
 class ErrorMessage(BaseModel):
     detail: str
@@ -45,3 +45,27 @@ def get_job(job_id: int, conn=Depends(get_conn)):
     if row is None:
         raise HTTPException(status_code=404, detail="job not found")
     return row
+
+@router.post(
+    "",
+    response_model=JobResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_job(payload: JobCreate, conn=Depends(get_conn)):
+    try:
+        return service.submit_job(
+            conn,
+            payload.config.model_dump(),
+        )
+
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=442,
+            detail=str(exc),
+        )
+
+    except RuntimeError as ex:
+        raise HTTPException(
+            status_code=502,
+            detail=str(exc),
+        )
