@@ -124,6 +124,46 @@ def mark_job_succeeded(conn, job_id: int):
     ).fetchone()
 
 
+def mark_worker_job_succeeded(conn, job_id: int, worker_id: str):
+    """Complete a job only if it is still owned by this worker"""
+    return conn.execute(
+        """
+        UPDATE jobs
+        SET job_status = 'SUCCEEDED',
+            finished_at = NOW(),
+            updated_at = NOW()
+        WHERE job_id = %s
+          AND worker_id = %s
+          AND job_status = 'RUNNING'
+        RETURNING *
+        """,
+        (job_id, worker_id),
+    ).fetchone()
+
+
+def mark_worker_job_failed(
+    conn,
+    job_id: int,
+    worker_id: str,
+    error: str,
+):
+    """Fail a job only if it is still owned by this worker"""
+    return conn.execute(
+        """
+        UPDATE jobs
+        SET job_status = 'FAILED',
+            error = %s,
+            finished_at = NOW(),
+            updated_at = NOW()
+        WHERE job_id = %s
+          AND worker_id = %s
+          AND job_status = 'RUNNING'
+        RETURNING *
+        """,
+        (error, job_id, worker_id),
+    ).fetchone()
+
+
 def mark_job_failed(conn, job_id: int, error: str):
     return conn.execute(
         """
@@ -145,10 +185,16 @@ def mark_job_cancelled(conn, job_id: int):
         """
         UPDATE jobs
         SET job_status = 'CANCELLED',
-            finished_at = now(),
+            finished_at = NOW(),
             updated_at = NOW()
         WHERE job_id = %s
-          AND job_status IN ('QUEUED', 'SUBMITTING', 'RUNNING')
+          AND (
+              job_status = 'QUEUED'
+              OR (
+                  job_status = 'RUNNING'
+                  AND worker_id IS NOT NULL
+              )
+          )
         RETURNING *
         """,
         (job_id,),

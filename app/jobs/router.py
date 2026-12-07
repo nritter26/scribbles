@@ -40,6 +40,28 @@ def get_job(job_id: int, conn=Depends(get_conn)):
     return row
 
 
+@router.post("/{job_id}/cancel", response_model=JobResponse)
+def cancel_job(job_id: int, conn=Depends(get_conn)):
+    row = repository.mark_job_cancelled(conn, job_id)
+
+    if row is not None:
+        conn.commit()
+        return row
+
+    existing = repository.get_job(conn, job_id)
+
+    if existing is None:
+        raise HTTPException(status_code=404, detail="job not found")
+
+    if existing["job_status"] == "CANCELLED":
+        return existing
+
+    raise HTTPException(
+        status_code=409,
+        detail=f"job cannot be cancelled in state {existing['job_status']}",
+    )
+
+
 @router.post(
     "",
     response_model=JobResponse,

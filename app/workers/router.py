@@ -90,9 +90,14 @@ def claim(worker_id: str, conn=Depends(get_conn)):
 @router.post("/{worker_id}/jobs/{job_id}/complete", response_model=JobResponse)
 def complete(worker_id: str, job_id: int, conn=Depends(get_conn)):
     _owned_job(conn, worker_id, job_id)
-    row = jobs_repo.mark_job_succeeded(conn, job_id)
+
+    row = jobs_repo.mark_worker_job_succeeded(
+        conn, job_id, worker_id
+    )
+
     if row is None:
         raise HTTPException(status_code=409, detail="job is not running")
+
     conn.commit()
     return row
 
@@ -100,9 +105,14 @@ def complete(worker_id: str, job_id: int, conn=Depends(get_conn)):
 @router.post("/{worker_id}/jobs/{job_id}/fail", response_model=JobResponse)
 def fail(worker_id: str, job_id: int, body: JobFailure, conn=Depends(get_conn)):
     _owned_job(conn, worker_id, job_id)
-    row = jobs_repo.mark_job_failed(conn, job_id, body.error)
+
+    row = jobs_repo.mark_worker_job_failed(
+        conn, job_id, worker_id, body.error
+    )
+
     if row is None:
         raise HTTPException(status_code=409, detail="job is not running")
+
     conn.commit()
     return row
 
@@ -121,3 +131,13 @@ def post_metrics(
         conn, job_id, [(p.key, p.step, p.value) for p in batch.metrics]
     )
     conn.commit()
+
+
+@router.get("/{worker_id}/jobs/{job_id}/status")
+def get_worker_job_status(
+    worker_id: str,
+    job_id: int,
+    conn=Depends(get_conn),
+):
+    job = _owned_job(conn, worker_id, job_id)
+    return {"job_status": job["job_status"]}
