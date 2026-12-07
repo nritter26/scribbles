@@ -499,8 +499,8 @@ Current monitoring covers GPU utilization, host CPU and memory, Docker container
 ### Phase 1 — Job Lifecycle and Concurrency
 - [x] Remove global single-job execution restriction.
 - [x] Support concurrent job claiming.
-- [ ] Validate concurrent dispatcher behavior under load.
-- [ ] Improve Kubernetes submission recovery.
+- [x] Validate concurrent dispatcher behavior under load.
+- [x] Improve Kubernetes submission recovery.
 - [x] Implement idempotent workload submission.
 - [x] Detect stale pull jobs (worker reaper).
 - [x] Retry infrastructure failures with exponential backoff (`attempt`, `max_attempts`, `retry_after`).
