@@ -4,6 +4,7 @@ import sys
 import threading
 from pathlib import Path
 from typing import Any
+from collections.abc import Callable
 
 TRAINERS: dict[str, Path] = {
     "fake": Path(__file__).parent / "trainers" / "fake.py",
@@ -11,7 +12,10 @@ TRAINERS: dict[str, Path] = {
 }
 
 
-def run_job(job: dict[str, Any]) -> tuple[int, str]:
+def run_job(
+    job: dict[str, Any],
+    on_metric: Callable[[dict[str, Any]], None] | None = None,
+) -> tuple[int, str]:
     """Run one job's trainer. Returns (exit_code, stderr_text)."""
     config: dict[str, Any] = job["config"]
     trainer_type = config["type"]
@@ -48,7 +52,10 @@ def run_job(job: dict[str, Any]) -> tuple[int, str]:
                 metric: dict[str, Any] = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            print(metric, flush=True)
+            if on_metric is not None:
+                on_metric(metric)
+            else:
+                print(metric, flush=True)
     except BaseException:
         proc.kill()
         _ = proc.wait()

@@ -3,7 +3,7 @@ from pydantic import BaseModel
 
 from app.database import get_conn
 from app.jobs import repository
-from app.jobs.schemas import JobCreate, JobResponse, JobStatus
+from app.jobs.schemas import JobCreate, JobResponse, JobStatus, MetricResponse
 from app.jobs import service
 
 class ErrorMessage(BaseModel):
@@ -32,12 +32,15 @@ def list_jobs(
     )
 
 
-@router.get("/{job_id}", response_model=JobResponse)
+@router.get("/{job_id}",
+            response_model=JobResponse,
+)
 def get_job(job_id: int, conn=Depends(get_conn)):
     row = repository.get_job(conn, job_id)
     if row is None:
         raise HTTPException(status_code=404, detail="job not found")
     return row
+
 
 @router.post(
     "",
@@ -62,3 +65,20 @@ def create_job(payload: JobCreate, conn=Depends(get_conn)):
             status_code=502,
             detail=str(exc),
         )
+
+
+@router.get("/{job_id}/metrics",
+            response_model=list[MetricResponse],
+)
+def get_job_metrics(
+    job_id: int,
+    key: str | None = None,
+    after_id: int | None = Query(None, ge=0),
+    limit: int = Query(1000, ge=1, le=5000),
+    conn=Depends(get_conn),
+):
+    if repository.get_job(conn, job_id) is None:
+        raise HTTPException(status_code=404, detail="job not found")
+    return repository.list_metrics(
+        conn, job_id, key=key, after_id=after_id, limit=limit
+    )

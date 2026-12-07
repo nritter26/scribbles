@@ -62,3 +62,11 @@ class JobResponse(BaseModel):
     started_at: datetime | None = None
     updated_at: datetime | None = None
     finished_at: datetime | None = None
+
+
+class MetricResponse(BaseModel):
+    metric_id: int
+    key: str
+    step: int
+    ts: datetime
+    value: float

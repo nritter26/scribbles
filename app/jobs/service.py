@@ -1,6 +1,6 @@
 from app.jobs import repository
 
-SUPPORTED_TYPES = {"gpu_demo"}
+SUPPORTED_TYPES = {"gpu_demo", "fake"}
 
 
 def submit_job(conn, config: dict):

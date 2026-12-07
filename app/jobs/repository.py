@@ -158,6 +158,33 @@ def list_reconcilable_jobs(conn):
         SELECT *
         FROM jobs
         WHERE job_status IN ('SUBMITTING', 'RUNNING')
+        AND worker_id IS NULL
         ORDER BY created_at
         """
+    ).fetchall()
+
+
+def list_metrics(
+    conn,
+    job_id: int,
+    key: str | None = None,
+    after_id: int | None = None,
+    limit: int = 1000,
+):
+    return conn.execute(
+        """
+        SELECT metric_id, key, step, ts, value
+        FROM metrics
+        WHERE job_id = %(job_id)s
+          AND (%(key)s::text IS NULL OR key = %(key)s::text)
+          AND (%(after_id)s::bigint IS NULL OR metric_id > %(after_id)s::bigint)
+        ORDER BY metric_id
+        LIMIT %(limit)s
+        """,
+        {
+            "job_id": job_id,
+            "key": key,
+            "after_id": after_id,
+            "limit": limit,
+        },
     ).fetchall()
