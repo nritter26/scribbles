@@ -2,9 +2,9 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel
 
 from app.database import get_conn
-from app.jobs import repository
+from app.jobs import repository, service
 from app.jobs.schemas import JobCreate, JobResponse, JobStatus, MetricResponse
-from app.jobs import service
+
 
 class ErrorMessage(BaseModel):
     detail: str
@@ -32,9 +32,7 @@ def list_jobs(
     )
 
 
-@router.get("/{job_id}",
-            response_model=JobResponse,
-)
+@router.get("/{job_id}", response_model=JobResponse)
 def get_job(job_id: int, conn=Depends(get_conn)):
     row = repository.get_job(conn, job_id)
     if row is None:
@@ -49,27 +47,17 @@ def get_job(job_id: int, conn=Depends(get_conn)):
 )
 def create_job(payload: JobCreate, conn=Depends(get_conn)):
     try:
-        return service.submit_job(
-            conn,
-            payload.config.model_dump(),
-        )
-
+        return service.submit_job(conn, payload.config.model_dump())
     except ValueError as exc:
         raise HTTPException(
-            status_code=442,
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=str(exc),
         )
-
     except RuntimeError as exc:
-        raise HTTPException(
-            status_code=502,
-            detail=str(exc),
-        )
+        raise HTTPException(status_code=502, detail=str(exc))
 
 
-@router.get("/{job_id}/metrics",
-            response_model=list[MetricResponse],
-)
+@router.get("/{job_id}/metrics", response_model=list[MetricResponse])
 def get_job_metrics(
     job_id: int,
     key: str | None = None,

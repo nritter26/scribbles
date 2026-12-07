@@ -36,7 +36,7 @@ Mallard Cloud owns the control plane and worker coordination layer. Individual w
 | Kubernetes Orchestrator | Kubernetes / K3s | Manages containerized workloads |
 | Worker Registry | PostgreSQL, FastAPI | Worker identities, capabilities, and heartbeats |
 | Pull Worker Client | Python (`worker/`) | Registers, polls for jobs, runs trainers, streams metrics, reports results |
-| Worker Reaper | Python | Fails running jobs whose worker stopped sending heartbeats |
+| Worker Reaper | Python | Requeues (or fails, once retries are exhausted) running jobs whose worker stopped sending heartbeats |
 | GPU Workers | NVIDIA GPU, PyTorch | Execute GPU-based machine learning workloads |
 | Native Worker Agent | Go (planned) | Possible replacement for the Python client on constrained devices |
 | Observability | Prometheus, Grafana | Infrastructure, worker, and workload metrics |
@@ -94,12 +94,25 @@ Pull path (worker):
 
 QUEUED -> RUNNING -> SUCCEEDED
              |
-             +-----> FAILED   (reported by the worker, or "worker lost" from the reaper)
+             +-----> FAILED   (reported by the worker, or retries exhausted after an infrastructure failure)
+
+Infrastructure failure (worker lost, worker restarted):
+
+SUBMITTING / RUNNING -> QUEUED   (attempt < max_attempts, after a backoff delay)
+SUBMITTING / RUNNING -> FAILED   (attempts exhausted)
 
 QUEUED / SUBMITTING / RUNNING -> CANCELLED
 ```
 
 A pull worker claims a job directly into `RUNNING`, because claiming and starting are the same moment for a worker. The `worker_id`, `assigned_at`, and `started_at` columns are set in that single update.
+
+### Retries and Backoff
+
+Failures caused by infrastructure, rather than by the workload itself, are retried. A single SQL update either returns the job to `QUEUED` while `attempt < max_attempts`, or marks it `FAILED` with the error recorded.
+
+On requeue the job's `worker_id`, `assigned_at`, `started_at`, and `finished_at` are cleared, and `retry_after` is set to `now + min(30 s * 2^(attempt - 1), 600 s)`. Claimers skip jobs whose `retry_after` is still in the future. The job's metrics are deleted so the next attempt starts with a clean series. `attempt` is incremented every time a job is claimed.
+
+A failure reported by a worker through the `fail` endpoint is terminal: the trainer ran and failed, so the job goes straight to `FAILED` without a retry.
 
 ### Supported Job Types
 
@@ -116,6 +129,7 @@ Each job record contains:
 
 - Job ID, job status, job configuration (JSONB), error information, MLflow run ID
 - Assigned worker ID (nullable) and assignment timestamp (nullable)
+- Retry state: `attempt`, `max_attempts`, and `retry_after` (backoff deadline, nullable)
 - Creation, start, completion, and last-update timestamps (`TIMESTAMPTZ`)
 
 ### Job Configuration
@@ -144,6 +158,7 @@ Job claiming uses PostgreSQL row-level locking:
 SELECT job_id
 FROM jobs
 WHERE job_status = 'QUEUED'
+  AND (retry_after IS NULL OR retry_after <= NOW())
 ORDER BY created_at, job_id
 LIMIT 1
 FOR UPDATE SKIP LOCKED;
@@ -178,9 +193,9 @@ register -> loop { claim -> run trainer -> stream metrics -> complete | fail }
                 \-> heartbeat every 15 s (separate thread)
 ```
 
-- **Register:** idempotent upsert on `worker_id`; refreshes capabilities and `last_seen_at`.
+- **Register:** idempotent upsert on `worker_id`; refreshes capabilities and `last_seen_at`. Any job still `RUNNING` under that worker ID is treated as orphaned (the worker restarted) and is requeued, or failed if its attempts are exhausted.
 - **Heartbeat:** every 15 seconds. An unknown worker gets a 404 and must register again.
-- **Claim:** returns `200` with the job, or `204` when the queue is empty. Also counts as a heartbeat.
+- **Claim:** returns `200` with the job, or `204` when the queue is empty. Also counts as a heartbeat. Each claim increments the job's `attempt`.
 - **Metrics:** batched (up to 50 points or 1 second). The API rejects batches for jobs the worker does not own or that are no longer running.
 - **Complete / fail:** only the worker that owns the job can finish it.
 
@@ -201,7 +216,9 @@ register -> loop { claim -> run trainer -> stream metrics -> complete | fail }
 
 Availability is derived from heartbeat timestamps, not from a worker's own declaration.
 
-The reaper runs every 15 seconds and fails any `RUNNING` job whose worker has not been seen for 60 seconds, with the error `worker lost`. This was verified by killing a worker mid-job.
+The reaper runs every 15 seconds and handles any `RUNNING` job whose worker has not been seen for 60 seconds, with the error `worker lost: <worker_id>`. The job is requeued with backoff, or marked `FAILED` once its attempts are exhausted (see Retries and Backoff). Worker-loss detection was verified by killing a worker mid-job.
+
+A worker that comes back and re-registers under the same ID triggers the same requeue-or-fail path for its orphaned jobs, with the error `worker restarted: <worker_id>`.
 
 ### Worker Classes (design)
 
@@ -245,6 +262,7 @@ UNIQUE (job_id, key, step)
 
 - The unique key makes retries safe: workers can re-send a batch after a network failure and the insert uses `ON CONFLICT DO NOTHING`. Verified by restarting the API mid-job.
 - `ts` is the insert time of the batch, so points in the same batch share a timestamp. Use `step` as the x-axis.
+- When a job is requeued, its metrics are deleted so a retry starts with a clean series.
 - Volumes are small (an MNIST MLP is on the order of 10^4 rows per job), so plain PostgreSQL is sufficient and TimescaleDB is not needed.
 
 `GET /jobs/{job_id}/metrics` supports:
@@ -332,7 +350,7 @@ The model was saved as a NumPy `.npz` artifact. This ran locally and is not yet 
 **Worker Reaper (pull path)**
 
 - Runs every 15 seconds.
-- Fails `RUNNING` jobs whose worker's `last_seen_at` is older than 60 seconds.
+- Requeues with backoff, or fails once attempts are exhausted, `RUNNING` jobs whose worker's `last_seen_at` is older than 60 seconds.
 
 ## 10. API Specification
 
@@ -448,6 +466,8 @@ Current monitoring covers GPU utilization, host CPU and memory, Docker container
 | Worker bearer-token authentication | Implemented (single shared token) |
 | Python pull worker client | Implemented, verified on a laptop with the `fake` trainer |
 | Worker loss detection (reaper) | Implemented, verified |
+| Retry with exponential backoff for infrastructure failures | Implemented |
+| Requeue of orphaned jobs when a worker re-registers | Implemented |
 | Metrics ingestion from workers (idempotent) | Implemented, verified |
 | `GET /jobs/{id}/metrics` with incremental cursor | Implemented, verified |
 | Worker listing and inspection API | Planned |
@@ -467,7 +487,9 @@ Current monitoring covers GPU utilization, host CPU and memory, Docker container
 - **Trainer mismatch.** The Kubernetes path runs `gpu_demo`; pull workers only have the `fake` trainer.
 - **Capabilities are hardcoded in the client.** The worker currently registers a fixed GPU description instead of detecting its hardware.
 - **Single shared token.** There is no per-worker credential or revocation yet.
-- **No retry on completion.** If `complete` or `fail` cannot reach the API, the job stays `RUNNING` until the reaper fails it. A worker whose job was already reaped receives a conflict response when it reports.
+- **No retry on completion.** If `complete` or `fail` cannot reach the API, the job stays `RUNNING` until the worker is lost or re-registers, at which point it is requeued (or failed if attempts are exhausted), so finished work may be re-run. A worker whose job was already reaped receives a conflict response when it reports.
+- **Retries only cover infrastructure failures.** A failure reported by a worker is terminal and is not retried.
+- **Ownership checks are not atomic.** The `complete`, `fail`, and `metrics` endpoints check ownership in a read before the update, and the updates filter on job ID and status only. If a job is reaped and claimed by another worker between the two steps, the original worker could still finish it. Planned fix: put `worker_id` in the UPDATE's `WHERE` clause.
 - **Metric flushing is synchronous.** It happens on the thread reading trainer output; a hung API can stall training output. A background sender is the planned fix.
 - **Non-finite values.** A `NaN` loss cannot be carried in JSON and its batch would be rejected.
 - **No logs or artifacts yet.** Only metrics and final status are reported.
@@ -479,9 +501,10 @@ Current monitoring covers GPU utilization, host CPU and memory, Docker container
 - [x] Support concurrent job claiming.
 - [ ] Validate concurrent dispatcher behavior under load.
 - [ ] Improve Kubernetes submission recovery.
-- [ ] Implement idempotent workload submission.
+- [x] Implement idempotent workload submission.
 - [x] Detect stale pull jobs (worker reaper).
-- [ ] Implement retry management.
+- [x] Retry infrastructure failures with exponential backoff (`attempt`, `max_attempts`, `retry_after`).
+- [ ] Retry policy for worker-reported failures.
 - [ ] Implement job cancellation for pull workers.
 
 ### Phase 2 — Worker Registry and Communication

@@ -4,10 +4,9 @@ from contextlib import asynccontextmanager
 from threading import Event
 
 from dotenv import load_dotenv
+from fastapi import FastAPI
 
 load_dotenv()
-
-from fastapi import FastAPI
 
 from app.database import pool
 from app.jobs.router import router as jobs_router
@@ -22,9 +21,7 @@ async def lifespan(app: FastAPI):
     stop_event = Event()
 
     tasks = [
-        asyncio.create_task(
-            asyncio.to_thread(run_reaper_loop, stop_event, pool)
-        )
+        asyncio.create_task(asyncio.to_thread(run_reaper_loop, stop_event, pool))
     ]
     if os.environ.get("ENABLE_K8S_CONTROLLER", "1") == "1":
         tasks.append(

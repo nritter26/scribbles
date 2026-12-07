@@ -61,6 +61,7 @@ def test_reconcile_running_job(monkeypatch):
     db_job = {
         "job_id": 123,
         "job_status": "SUBMITTING",
+        "attempt": 1,
     }
 
     k8s_job = make_job(active=1)
@@ -90,7 +91,7 @@ def test_reconcile_running_job(monkeypatch):
     reconciler.reconcile_once(conn)
 
     mark_running.assert_called_once_with(conn, 123)
-    conn.commit.assert_called()
+    assert conn.commit.call_count == 2
 
 
 def test_reconcile_succeeded_job(monkeypatch):
@@ -99,6 +100,7 @@ def test_reconcile_succeeded_job(monkeypatch):
     db_job = {
         "job_id": 123,
         "job_status": "RUNNING",
+        "attempt": 1,
     }
 
     condition = SimpleNamespace(
@@ -135,4 +137,4 @@ def test_reconcile_succeeded_job(monkeypatch):
     reconciler.reconcile_once(conn)
 
     mark_succeeded.assert_called_once_with(conn, 123)
-    conn.commit.assert_called()
+    assert conn.commit.call_count == 2

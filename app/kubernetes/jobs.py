@@ -18,6 +18,8 @@ NAMESPACE = os.getenv("K8S_NAMESPACE", "default")
 # Keep finished Jobs long enough for the reconciler to record the outcome
 FINISHED_TTL_S = int(os.getenv("JOB_FINISHED_TTL_S", str(24 * 3600)))
 
+class KubernetesSubmissionUnknown(RuntimeError):
+    """Kubernetes may have created the Job, but its outcome is unconfirmed."""
 
 class GpuDemoConfig(BaseModel):
     """Validated trainer config. pydantic's ValidationError is a ValueError,
@@ -100,20 +102,78 @@ def build_gpu_job(job_id: int, config: dict, attempt: int = 1) -> client.V1Job:
 
 def create_gpu_job(job_id: int, config: dict, attempt: int = 1) -> client.V1Job:
     job = build_gpu_job(job_id, config, attempt)
+    api = get_batch_api()
+
     try:
-        return get_batch_api().create_namespaced_job(
-            namespace=NAMESPACE, body=job
+        return api.create_namespaced_job(
+            namespace=NAMESPACE,
+            body=job,
         )
+
     except ApiException as exc:
-        if exc.status == 409:  # already created by an earlier try
-            return get_batch_api().read_namespaced_job(
-                name=job.metadata.name, namespace=NAMESPACE
-            )
-        raise
+        if exc.status == 409:
+            # The same attempt was already submitted
+            # Reuse the existing Kubernetes Job
+            try:
+                return api.read_namespaced_job(
+                    name=job.metadata.name,
+                    namespace=NAMESPACE,
+                )
+            except Exception as read_exc:
+                raise KubernetesSubmissionUnknown(
+                    f"Could not confirm existing Job {job.metadata.name}"
+                ) from read_exc
+
+        # These responses may leave the create outcome ambiguous
+        # A server error or request timeout does not prove that
+        # Kubernetes failed to persist the Job
+        if (
+            exc.status is not None
+            and exc.status != 408
+            and not 500 <= exc.status < 600
+        ):
+            raise
+
+        create_error = exc
+
+    except Exception as exc:
+        # Connection errors and timeouts can happen after Kubernetes
+        # has already accepted the request
+        create_error = exc
+
+    # Check whether Kubernetes accepted the original request
+    try:
+        existing = api.read_namespaced_job(
+            name=job.metadata.name,
+            namespace=NAMESPACE,
+        )
+
+    except ApiException as read_exc:
+        if read_exc.status == 404:
+            existing = None
+        else:
+            raise KubernetesSubmissionUnknown(
+                f"Could not determine whether Job {job.metadata.name} exists"
+            ) from read_exc
+
+    except Exception as read_exc:
+        raise KubernetesSubmissionUnknown(
+            f"Could not determine whether Job {job.metadata.name} exists"
+        ) from read_exc
+
+    if existing is not None:
+        return existing
+
+    # Even a 404 immediately after a timeout is not enough to prove
+    # the original create request cannot still complete
+    raise KubernetesSubmissionUnknown(
+        f"Submission outcome for Job {job.metadata.name} is unknown: "
+        f"{create_error}"
+    ) from create_error
 
 
 def delete_gpu_job(job_id: int, attempt: int) -> None:
-    """Delete a Job and its pods. Missing Job is fine."""
+    """Delete a Job and its pods. Missing Job is fine"""
     try:
         get_batch_api().delete_namespaced_job(
             name=k8s_job_name(job_id, attempt),

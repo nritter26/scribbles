@@ -1,4 +1,5 @@
 import hmac
+import logging
 import os
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Response, status
@@ -13,6 +14,8 @@ from app.workers.schemas import (
     WorkerRegister,
     WorkerResponse,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def verify_worker(authorization: str = Header(default="")):
@@ -29,7 +32,7 @@ router = APIRouter(
 )
 
 
-def _owned_running_job(conn, worker_id: str, job_id: int):
+def _owned_job(conn, worker_id: str, job_id: int):
     job = jobs_repo.get_job(conn, job_id)
     if job is None:
         raise HTTPException(status_code=404, detail="job not found")
@@ -86,7 +89,7 @@ def claim(worker_id: str, conn=Depends(get_conn)):
 
 @router.post("/{worker_id}/jobs/{job_id}/complete", response_model=JobResponse)
 def complete(worker_id: str, job_id: int, conn=Depends(get_conn)):
-    _owned_running_job(conn, worker_id, job_id)
+    _owned_job(conn, worker_id, job_id)
     row = jobs_repo.mark_job_succeeded(conn, job_id)
     if row is None:
         raise HTTPException(status_code=409, detail="job is not running")
@@ -96,7 +99,7 @@ def complete(worker_id: str, job_id: int, conn=Depends(get_conn)):
 
 @router.post("/{worker_id}/jobs/{job_id}/fail", response_model=JobResponse)
 def fail(worker_id: str, job_id: int, body: JobFailure, conn=Depends(get_conn)):
-    _owned_running_job(conn, worker_id, job_id)
+    _owned_job(conn, worker_id, job_id)
     row = jobs_repo.mark_job_failed(conn, job_id, body.error)
     if row is None:
         raise HTTPException(status_code=409, detail="job is not running")
@@ -111,7 +114,7 @@ def fail(worker_id: str, job_id: int, body: JobFailure, conn=Depends(get_conn)):
 def post_metrics(
     worker_id: str, job_id: int, batch: MetricBatch, conn=Depends(get_conn)
 ):
-    job = _owned_running_job(conn, worker_id, job_id)
+    job = _owned_job(conn, worker_id, job_id)
     if job["job_status"] != "RUNNING":
         raise HTTPException(status_code=409, detail="job is not running")
     workers_repo.insert_metrics(

@@ -1,7 +1,10 @@
 import logging
 
 from app.jobs import repository
-from app.kubernetes.jobs import create_gpu_job
+from app.kubernetes.jobs import (
+    KubernetesSubmissionUnknown,
+    create_gpu_job,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -17,7 +20,7 @@ def _record(conn, fn, *args):
 
 def dispatch_once(conn) -> bool:
     """Claim and submit one job. Returns True if the caller should keep
-    draining, False if the queue is empty or Kubernetes looks unhealthy."""
+    draining, False if the queue is empty or Kubernetes looks unhealthy"""
     job = repository.claim_job_for_submission(conn)
 
     if job is None:
@@ -33,15 +36,26 @@ def dispatch_once(conn) -> bool:
         return True
 
     except ValueError as exc:
-        # invalid config: retrying cannot help, and it shouldn't stall the queue
         logger.error("Job %s has an invalid config: %s", job_id, exc)
         _record(conn, repository.mark_job_failed, job_id, str(exc))
         return True
 
+    except KubernetesSubmissionUnknown as exc:
+        logger.warning(
+            "Submission outcome for job %s (attempt %s) is unknown: %s. "
+            "Leaving job in SUBMITTING for reconciliation.",
+            job_id,
+            attempt,
+            exc,
+        )
+        return False
+
     except Exception as exc:
         logger.exception("Submission of job %s failed", job_id)
         _record(
-            conn, repository.requeue_or_fail_job,
-            job_id, f"submission failed: {exc}",
+            conn,
+            repository.requeue_or_fail_job,
+            job_id,
+            f"submission failed: {exc}",
         )
-        return False  # likely a cluster problem; back off until next tick
+        return False
