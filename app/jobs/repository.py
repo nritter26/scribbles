@@ -219,16 +219,22 @@ RETRY_BACKOFF_BASE_S = 30
 RETRY_BACKOFF_CAP_S = 600
 
 
-def requeue_or_fail_job(conn, job_id: int, error: str):
-    """Infrastructure failure: back to QUEUED with backoff while attempts
-    remain, otherwise FAILED. Returns the updated row, or None if the job
-    was no longer SUBMITTING/RUNNING."""
+def _requeue_or_fail(
+    conn,
+    job_id: int,
+    error: str,
+    worker_id: str | None = None,
+):
+    """Shared retry transition for infrastructure and worker failures"""
+
     row = conn.execute(
         """
         UPDATE jobs
-        SET job_status = CASE WHEN attempt < max_attempts
-                              THEN 'QUEUED'::job_status
-                              ELSE 'FAILED'::job_status END,
+        SET job_status = CASE
+                WHEN attempt < max_attempts
+                THEN 'QUEUED'::job_status
+                ELSE 'FAILED'::job_status
+            END,
             error = %(error)s,
             worker_id = CASE WHEN attempt < max_attempts
                              THEN NULL ELSE worker_id END,
@@ -237,28 +243,60 @@ def requeue_or_fail_job(conn, job_id: int, error: str):
             started_at = CASE WHEN attempt < max_attempts
                               THEN NULL ELSE started_at END,
             finished_at = CASE WHEN attempt < max_attempts
-                               THEN NULL ELSE NOW() END,
-            retry_after = CASE WHEN attempt < max_attempts
+                                THEN NULL ELSE NOW() END,
+            retry_after = CASE
+                WHEN attempt < max_attempts
                 THEN NOW() + make_interval(
-                    secs => LEAST(%(base)s::int * power(2, attempt - 1),
-                                  %(cap)s::int))
-                ELSE NULL END,
+                    secs => LEAST(
+                        %(base)s::int * power(2, attempt - 1),
+                        %(cap)s::int
+                    )
+                )
+                ELSE NULL
+            END,
             updated_at = NOW()
         WHERE job_id = %(job_id)s
           AND job_status IN ('SUBMITTING', 'RUNNING')
+          AND (
+              %(worker_id)s::text IS NULL
+              OR (
+                  worker_id = %(worker_id)s
+                  AND job_status = 'RUNNING'
+              )
+          )
         RETURNING *
         """,
         {
             "job_id": job_id,
             "error": error,
+            "worker_id": worker_id,
             "base": RETRY_BACKOFF_BASE_S,
             "cap": RETRY_BACKOFF_CAP_S,
         },
     ).fetchone()
 
     if row is not None and row["job_status"] == "QUEUED":
-        conn.execute("DELETE FROM metrics WHERE job_id = %s", (job_id,))
+        conn.execute(
+            "DELETE FROM metrics WHERE job_id = %s",
+            (job_id,),
+        )
+
     return row
+
+
+def requeue_or_fail_job(conn, job_id: int, error: str):
+    """Infrastructure failure retry"""
+    return _requeue_or_fail(conn, job_id, error)
+
+
+def requeue_or_fail_worker_job(
+    conn,
+    job_id: int,
+    worker_id: str,
+    error: str,
+):
+    """Worker failure retry, restricted to the current job owner"""
+    return _requeue_or_fail(conn, job_id, error, worker_id)
 
 
 def list_reconcilable_jobs(conn):

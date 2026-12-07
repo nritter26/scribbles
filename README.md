@@ -505,7 +505,7 @@ Current monitoring covers GPU utilization, host CPU and memory, Docker container
 - [x] Detect stale pull jobs (worker reaper).
 - [x] Retry infrastructure failures with exponential backoff (`attempt`, `max_attempts`, `retry_after`).
 - [ ] Retry policy for worker-reported failures.
-- [ ] Implement job cancellation for pull workers.
+- [x] Implement job cancellation for pull workers.
 
 ### Phase 2 — Worker Registry and Communication
 - [x] Worker registration API.

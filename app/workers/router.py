@@ -103,17 +103,47 @@ def complete(worker_id: str, job_id: int, conn=Depends(get_conn)):
 
 
 @router.post("/{worker_id}/jobs/{job_id}/fail", response_model=JobResponse)
-def fail(worker_id: str, job_id: int, body: JobFailure, conn=Depends(get_conn)):
-    _owned_job(conn, worker_id, job_id)
-
-    row = jobs_repo.mark_worker_job_failed(
-        conn, job_id, worker_id, body.error
+def fail(
+    worker_id: str,
+    job_id: int,
+    body: JobFailure,
+    conn=Depends(get_conn),
+):
+    row = jobs_repo.requeue_or_fail_worker_job(
+        conn,
+        job_id,
+        worker_id,
+        body.error,
     )
 
     if row is None:
-        raise HTTPException(status_code=409, detail="job is not running")
+        raise HTTPException(
+            status_code=409,
+            detail="job is not running or worker ownership was lost",
+        )
 
     conn.commit()
+
+    if row["job_status"] == "QUEUED":
+        logger.warning(
+            "job %s failed on worker %s; retry scheduled "
+            "(attempt %s/%s, retry_after=%s)",
+            job_id,
+            worker_id,
+            row["attempt"],
+            row["max_attempts"],
+            row["retry_after"],
+        )
+    else:
+        logger.error(
+            "job %s permanently failed on worker %s "
+            "(attempt %s/%s)",
+            job_id,
+            worker_id,
+            row["attempt"],
+            row["max_attempts"],
+        )
+
     return row
 
 
