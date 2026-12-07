@@ -3,14 +3,23 @@ from psycopg.types.json import Jsonb
 
 # CRUD
 
-def create_job(conn, config: dict):
+def create_job(
+    conn,
+    config: dict,
+    requirements: dict,
+    execution_target: str,
+):
     return conn.execute(
         """
-        INSERT INTO jobs (config)
-        VALUES (%s)
+        INSERT INTO jobs (config, requirements, execution_target)
+        VALUES (%s, %s, %s)
         RETURNING *
         """,
-        (Jsonb(config),),
+        (
+            Jsonb(config),
+            Jsonb(requirements),
+            execution_target,
+        ),
     ).fetchone()
 
 
@@ -60,6 +69,7 @@ def claim_job_for_submission(conn):
             SELECT job_id
             FROM jobs
             WHERE job_status = 'QUEUED'
+            AND execution_target = 'kubernetes'
             AND (retry_after IS NULL OR retry_after <= NOW())
             ORDER BY created_at, job_id
             LIMIT 1

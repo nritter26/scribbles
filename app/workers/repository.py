@@ -41,6 +41,7 @@ def claim_job_for_worker(conn, worker_id: str):
         WITH next_job AS (
             SELECT job_id FROM jobs
             WHERE job_status = 'QUEUED'
+              AND execution_target = 'worker'
               AND (retry_after IS NULL OR retry_after <= NOW())
             ORDER BY created_at, job_id
             LIMIT 1

@@ -69,7 +69,16 @@ def cancel_job(job_id: int, conn=Depends(get_conn)):
 )
 def create_job(payload: JobCreate, conn=Depends(get_conn)):
     try:
-        return service.submit_job(conn, payload.config.model_dump())
+        return service.submit_job(
+            conn,
+            payload.config.model_dump(),
+            requirements=payload.requirements.model_dump(),
+            execution_target=(
+                payload.execution_target.value
+                if payload.execution_target
+                else None
+            ),
+        )
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,

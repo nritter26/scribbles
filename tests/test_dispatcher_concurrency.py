@@ -54,6 +54,9 @@ def pg_schema():
                     job_id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
                     job_status job_status NOT NULL DEFAULT 'QUEUED',
                     config JSONB NOT NULL DEFAULT '{}'::jsonb,
+                    requirements JSONB NOT NULL DEFAULT '{}'::jsonb,
+                    execution_target TEXT NOT NULL DEFAULT 'worker'
+                        CHECK (execution_target IN ('worker', 'kubernetes')),
                     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                     updated_at TIMESTAMPTZ,
                     attempt INTEGER NOT NULL DEFAULT 0,
@@ -85,8 +88,10 @@ def seed_jobs(schema, count):
     with connect_to_schema(schema) as conn:
         conn.execute(
             """
-            INSERT INTO jobs (config)
-            SELECT '{}'::jsonb
+            INSERT INTO jobs (config, execution_target)
+            SELECT
+                '{"type": "gpu_demo"}'::jsonb,
+                'kubernetes'
             FROM generate_series(1, %s)
             """,
             (count,),
