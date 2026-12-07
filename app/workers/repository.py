@@ -85,6 +85,52 @@ def requeue_jobs_of_lost_workers(conn, stale_seconds: int = 60):
     return updated
 
 
+def list_workers(conn, limit: int = 100, offset: int = 0):
+    return conn.execute(
+        """
+        SELECT *,
+            CASE
+                WHEN last_seen_at >= NOW() - INTERVAL '60 seconds'
+                THEN 'ONLINE'
+                ELSE 'OFFLINE'
+            END AS status
+        FROM workers
+        ORDER BY last_seen_at DESC, worker_id
+        LIMIT %s OFFSET %s
+        """,
+        (limit, offset),
+    ).fetchall()
+
+
+def get_worker(conn, worker_id: str):
+    return conn.execute(
+        """
+        SELECT *,
+            CASE
+                WHEN last_seen_at >= NOW() - INTERVAL '60 seconds'
+                THEN 'ONLINE'
+                ELSE 'OFFLINE'
+            END AS status
+        FROM workers
+        WHERE worker_id = %s
+        """,
+        (worker_id,),
+    ).fetchone()
+
+
+def list_worker_jobs(conn, worker_id: str, limit: int = 50, offset: int = 0):
+    return conn.execute(
+        """
+        SELECT *
+        FROM jobs
+        WHERE worker_id = %s
+        ORDER BY created_at DESC, job_id DESC
+        LIMIT %s OFFSET %s
+        """,
+        (worker_id, limit, offset),
+    ).fetchall()
+
+
 def insert_metrics(conn, job_id: int, points: list[tuple[str, int, float]]):
     with conn.cursor() as cur:
         cur.executemany(

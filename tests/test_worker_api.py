@@ -1,0 +1,233 @@
+from datetime import datetime, timedelta, timezone
+from unittest.mock import MagicMock
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+import os
+
+os.environ.setdefault(
+    "DATABASE_URL",
+    "postgresql://test:test@localhost:5432/test",
+)
+
+from app.database import get_conn
+from app.workers import repository as workers_repo
+from app.workers.router import router
+
+
+WORKER_TOKEN = "test-worker-token"
+
+
+@pytest.fixture
+def conn():
+    return MagicMock()
+
+
+@pytest.fixture
+def client(conn, monkeypatch):
+    monkeypatch.setenv("WORKER_TOKEN", WORKER_TOKEN)
+
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[get_conn] = lambda: conn
+
+    with TestClient(app) as test_client:
+        yield test_client
+
+    app.dependency_overrides.clear()
+
+
+@pytest.fixture
+def worker():
+    now = datetime.now(timezone.utc)
+
+    return {
+        "worker_id": "test-worker",
+        "platform": "linux",
+        "architecture": "x86_64",
+        "runtime": "python",
+        "agent_version": "0.1.0",
+        "capabilities": {"cpu": True},
+        "metadata": {"hostname": "test-host"},
+        "last_seen_at": now,
+        "updated_at": now,
+        "status": "ONLINE",
+    }
+
+
+@pytest.fixture
+def auth_headers():
+    return {"Authorization": f"Bearer {WORKER_TOKEN}"}
+
+
+def test_list_workers(client, auth_headers, worker, monkeypatch):
+    monkeypatch.setattr(
+        workers_repo,
+        "list_workers",
+        lambda conn, limit, offset: [worker],
+    )
+
+    response = client.get("/workers", headers=auth_headers)
+
+    assert response.status_code == 200
+
+    data = response.json()
+    assert len(data) == 1
+    assert data[0]["worker_id"] == "test-worker"
+    assert data[0]["status"] == "ONLINE"
+    assert data[0]["capabilities"] == {"cpu": True}
+
+
+def test_list_workers_pagination(client, auth_headers, monkeypatch):
+    def mock_list_workers(conn, limit, offset):
+        assert limit == 10
+        assert offset == 20
+        return []
+
+    monkeypatch.setattr(workers_repo, "list_workers", mock_list_workers)
+
+    response = client.get(
+        "/workers?limit=10&offset=20",
+        headers=auth_headers,
+    )
+
+    assert response.status_code == 200
+    assert response.json() == []
+
+
+def test_list_workers_rejects_invalid_pagination(client, auth_headers):
+    response = client.get(
+        "/workers?limit=1000",
+        headers=auth_headers,
+    )
+
+    assert response.status_code == 422
+
+
+def test_get_worker(client, auth_headers, worker, monkeypatch):
+    monkeypatch.setattr(
+        workers_repo,
+        "get_worker",
+        lambda conn, worker_id: worker if worker_id == "test-worker" else None,
+    )
+
+    response = client.get("/workers/test-worker", headers=auth_headers)
+
+    assert response.status_code == 200
+
+    data = response.json()
+    assert data["worker_id"] == "test-worker"
+    assert data["status"] == "ONLINE"
+    assert data["agent_version"] == "0.1.0"
+    assert data["metadata"] == {"hostname": "test-host"}
+
+
+def test_get_unknown_worker(client, auth_headers, monkeypatch):
+    monkeypatch.setattr(
+        workers_repo,
+        "get_worker",
+        lambda conn, worker_id: None,
+    )
+
+    response = client.get("/workers/unknown-worker", headers=auth_headers)
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == "worker not found"
+
+
+def test_get_worker_jobs(client, auth_headers, worker, monkeypatch):
+    calls = {}
+
+    def mock_get_worker(conn, worker_id):
+        return worker
+
+    def mock_list_worker_jobs(conn, worker_id, limit, offset):
+        calls["worker_id"] = worker_id
+        calls["limit"] = limit
+        calls["offset"] = offset
+        return []
+
+    monkeypatch.setattr(workers_repo, "get_worker", mock_get_worker)
+    monkeypatch.setattr(
+        workers_repo,
+        "list_worker_jobs",
+        mock_list_worker_jobs,
+    )
+
+    response = client.get(
+        "/workers/test-worker/jobs?limit=25&offset=5",
+        headers=auth_headers,
+    )
+
+    assert response.status_code == 200
+    assert response.json() == []
+
+    assert calls == {
+        "worker_id": "test-worker",
+        "limit": 25,
+        "offset": 5,
+    }
+
+
+def test_get_jobs_for_unknown_worker(client, auth_headers, monkeypatch):
+    monkeypatch.setattr(
+        workers_repo,
+        "get_worker",
+        lambda conn, worker_id: None,
+    )
+
+    response = client.get(
+        "/workers/unknown-worker/jobs",
+        headers=auth_headers,
+    )
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == "worker not found"
+
+
+def test_worker_offline_status(client, auth_headers, worker, monkeypatch):
+    offline_worker = {
+        **worker,
+        "last_seen_at": datetime.now(timezone.utc) - timedelta(minutes=5),
+        "status": "OFFLINE",
+    }
+
+    monkeypatch.setattr(
+        workers_repo,
+        "get_worker",
+        lambda conn, worker_id: offline_worker,
+    )
+
+    response = client.get("/workers/test-worker", headers=auth_headers)
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "OFFLINE"
+
+
+def test_worker_online_status(client, auth_headers, worker, monkeypatch):
+    monkeypatch.setattr(
+        workers_repo,
+        "get_worker",
+        lambda conn, worker_id: worker,
+    )
+
+    response = client.get("/workers/test-worker", headers=auth_headers)
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "ONLINE"
+
+
+def test_workers_require_authentication(client):
+    response = client.get("/workers")
+
+    assert response.status_code == 401
+
+
+def test_workers_reject_invalid_token(client):
+    response = client.get(
+        "/workers",
+        headers={"Authorization": "Bearer wrong-token"},
+    )
+
+    assert response.status_code == 401

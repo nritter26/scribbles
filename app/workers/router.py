@@ -2,7 +2,15 @@ import hmac
 import logging
 import os
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Response, status
+from fastapi import (
+    APIRouter,
+    Depends,
+    Header,
+    HTTPException,
+    Query,
+    Response,
+    status,
+)
 
 from app.database import get_conn
 from app.jobs import repository as jobs_repo
@@ -13,6 +21,8 @@ from app.workers.schemas import (
     MetricBatch,
     WorkerRegister,
     WorkerResponse,
+    WorkerListItem,
+    WorkerDetailResponse,
 )
 
 logger = logging.getLogger(__name__)
@@ -171,3 +181,39 @@ def get_worker_job_status(
 ):
     job = _owned_job(conn, worker_id, job_id)
     return {"job_status": job["job_status"]}
+
+
+@router.get("", response_model=list[WorkerListItem])
+def list_workers(
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+    conn=Depends(get_conn),
+):
+    return workers_repo.list_workers(conn, limit, offset)
+
+
+@router.get("/{worker_id}", response_model=WorkerDetailResponse)
+def get_worker(worker_id: str, conn=Depends(get_conn)):
+    worker = workers_repo.get_worker(conn, worker_id)
+
+    if worker is None:
+        raise HTTPException(status_code=404, detail="worker not found")
+
+    return worker
+
+
+@router.get("/{worker_id}/jobs", response_model=list[JobResponse])
+def get_worker_jobs(
+    worker_id: str,
+    limit: int = Query(default=50, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+    conn=Depends(get_conn),
+):
+    worker = workers_repo.get_worker(conn, worker_id)
+
+    if worker is None:
+        raise HTTPException(status_code=404, detail="worker not found")
+
+    return workers_repo.list_worker_jobs(
+        conn, worker_id, limit, offset
+    )
