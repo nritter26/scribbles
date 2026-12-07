@@ -1,4 +1,5 @@
 import json
+import queue
 import subprocess
 import sys
 import threading
@@ -11,15 +12,44 @@ TRAINERS: dict[str, Path] = {
     # "mnist_mlp": ... added later
 }
 
+CANCEL_POLL_S = 1.0
+TERMINATE_GRACE_S = 5.0
+
+
+class JobCancelled(Exception):
+    """The job was cancelled by the server"""
+
+
+class JobOwnershipLost(Exception):
+    """The worker no longer owns this job"""
+
+
+def _stop_process(proc: subprocess.Popen, force: bool = False) -> None:
+    if proc.poll() is not None:
+        return
+
+    if force:
+        proc.kill()
+    else:
+        proc.terminate()
+
+    try:
+        proc.wait(timeout=TERMINATE_GRACE_S)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+
 
 def run_job(
     job: dict[str, Any],
     on_metric: Callable[[dict[str, Any]], None] | None = None,
+    check_status: Callable[[], str] | None = None,
 ) -> tuple[int, str]:
-    """Run one job's trainer. Returns (exit_code, stderr_text)."""
+    """Run one job's trainer, monitoring cancellation and ownership"""
     config: dict[str, Any] = job["config"]
     trainer_type = config["type"]
     script = TRAINERS.get(trainer_type)
+
     if script is None:
         raise ValueError(f"unknown trainer: {trainer_type}")
 
@@ -31,37 +61,88 @@ def run_job(
         text=True,
         bufsize=1,
     )
+
     stdin, stdout, stderr = proc.stdin, proc.stdout, proc.stderr
     assert stdin and stdout and stderr
 
     stderr_lines: list[str] = []
+    stdout_queue: queue.Queue[str | None] = queue.Queue()
+
+    def read_stdout() -> None:
+        try:
+            for line in stdout:
+                stdout_queue.put(line)
+        finally:
+            stdout_queue.put(None)
 
     def read_stderr() -> None:
         for line in stderr:
             stderr_lines.append(line)
 
+    stdout_thread = threading.Thread(target=read_stdout, daemon=True)
     stderr_thread = threading.Thread(target=read_stderr, daemon=True)
+
+    stdout_thread.start()
     stderr_thread.start()
 
-    _ = stdin.write(json.dumps(config) + "\n")
-    stdin.close()
-
     try:
-        for line in stdout:
+        stdin.write(json.dumps(config) + "\n")
+        stdin.close()
+
+        stdout_finished = False
+
+        while not stdout_finished:
             try:
-                metric: dict[str, Any] = json.loads(line)
-            except json.JSONDecodeError:
+                line = stdout_queue.get(timeout=CANCEL_POLL_S)
+            except queue.Empty:
+                line = ""
+
+            if line is None:
+                stdout_finished = True
                 continue
-            if on_metric is not None:
-                on_metric(metric)
-            else:
-                print(metric, flush=True)
-    except BaseException:
-        proc.kill()
-        _ = proc.wait()
-        raise
-    finally:
+
+            if line:
+                try:
+                    metric: dict[str, Any] = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+
+                if on_metric is not None:
+                    on_metric(metric)
+                else:
+                    print(metric, flush=True)
+
+            if check_status is not None and proc.poll() is None:
+                status = check_status()
+
+                if status == "CANCELLED":
+                    raise JobCancelled(
+                        f"job {job['job_id']} was cancelled"
+                    )
+
+                if status == "LOST":
+                    raise JobOwnershipLost(
+                        f"worker lost ownership of job {job['job_id']}"
+                    )
+
+        exit_code = proc.wait()
         stderr_thread.join()
 
-    exit_code = proc.wait()
-    return exit_code, "".join(stderr_lines)
+        return exit_code, "".join(stderr_lines)
+
+    except BaseException:
+        _stop_process(proc)
+        raise
+
+    finally:
+        if proc.poll() is None:
+            _stop_process(proc)
+
+    stdout_thread.join(timeout=2)
+    stderr_thread.join(timeout=2)
+
+    if not stdin.closed:
+        stdin.close()
+
+    stdout.close()
+    stderr.close()

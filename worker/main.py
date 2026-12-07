@@ -1,6 +1,6 @@
 import logging, os, platform, socket, threading, time
 import httpx
-from worker.runner import run_job
+from worker.runner import run_job, JobCancelled, JobOwnershipLost
 
 API_URL = os.environ["API_URL"]
 WORKER_ID = os.environ.get("WORKER_ID", socket.gethostname())
@@ -57,6 +57,37 @@ class MetricSink:
                 del self.buf[: len(self.buf) - 5000]
 
 
+def check_job_status(client: httpx.Client, job_id: int) -> str:
+    """Return RUNNING, CANCELLED, or LOST"""
+
+    try:
+        response = client.get(
+            f"/workers/{WORKER_ID}/jobs/{job_id}/status"
+        )
+
+        if response.status_code in (404, 409):
+            return "LOST"
+
+        response.raise_for_status()
+
+        status = response.json()["job_status"]
+
+        if status == "CANCELLED":
+            return "CANCELLED"
+
+        if status != "RUNNING":
+            return "LOST"
+
+        return "RUNNING"
+
+    except httpx.HTTPError:
+        log.warning(
+            "job %s status check failed; retrying",
+            job_id,
+        )
+        return "RUNNING"
+
+
 def main():
     logging.basicConfig(level=logging.INFO)
     with httpx.Client(base_url=API_URL, headers=HEADERS, timeout=10) as c:
@@ -87,21 +118,61 @@ def main():
 
             job_id = job["job_id"]
             sink = MetricSink(c, job_id)
+
             try:
-                code, err = run_job(job, on_metric=sink.add)
-                for _ in range(3):  # final flush, a few tries
+                code, err = run_job(
+                    job,
+                    on_metric=sink.add,
+                    check_status=lambda: check_job_status(c, job_id),
+                )
+
+                for _ in range(3):
                     if not sink.buf:
                         break
                     sink.flush()
+
                 if code == 0:
-                    c.post(f"/workers/{WORKER_ID}/jobs/{job_id}/complete")
+                    response = c.post(
+                        f"/workers/{WORKER_ID}/jobs/{job_id}/complete"
+                    )
                 else:
-                    c.post(f"/workers/{WORKER_ID}/jobs/{job_id}/fail",
-                           json={"error": err[-2000:]})
+                    response = c.post(
+                        f"/workers/{WORKER_ID}/jobs/{job_id}/fail",
+                        json={"error": err[-2000:]},
+                    )
+
+                if response.status_code == 409:
+                    log.warning(
+                        "job %s completion rejected; ownership or state changed",
+                        job_id,
+                    )
+                else:
+                    response.raise_for_status()
+
+            except JobCancelled:
+                log.info("job %s cancelled; trainer terminated", job_id)
+
+            except JobOwnershipLost:
+                log.warning(
+                    "job %s ownership lost; trainer terminated",
+                    job_id,
+                )
+
             except Exception as exc:
                 log.exception("job %s crashed", job_id)
-                c.post(f"/workers/{WORKER_ID}/jobs/{job_id}/fail",
-                       json={"error": str(exc)})
+
+                try:
+                    response = c.post(
+                        f"/workers/{WORKER_ID}/jobs/{job_id}/fail",
+                        json={"error": str(exc)},
+                    )
+                    if response.status_code != 409:
+                        response.raise_for_status()
+                except httpx.HTTPError:
+                    log.exception(
+                        "could not report failure for job %s",
+                        job_id,
+                    )
 
 
 if __name__ == "__main__":
