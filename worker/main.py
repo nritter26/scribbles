@@ -1,11 +1,36 @@
-import logging, os, platform, socket, threading, time
+import logging
+import os
+import platform
+import socket
+import threading
+import time
+from concurrent.futures import (
+    FIRST_COMPLETED,
+    ThreadPoolExecutor,
+    wait,
+)
+
 import httpx
+
 from worker.runner import run_job, JobCancelled, JobOwnershipLost
+
 
 API_URL = os.environ["API_URL"]
 WORKER_ID = os.environ.get("WORKER_ID", socket.gethostname())
-HEADERS = {"Authorization": f"Bearer {os.environ.get('WORKER_TOKEN', '')}"}
-POLL_S, HEARTBEAT_S = 5, 15
+
+WORKER_TOKEN = os.environ.get("WORKER_TOKEN", "")
+HEADERS = {"Authorization": f"Bearer {WORKER_TOKEN}"}
+
+POLL_S = 5
+HEARTBEAT_S = 15
+
+MAX_CONCURRENT_JOBS = int(
+    os.environ.get("MAX_CONCURRENT_JOBS", "1")
+)
+
+if not 1 <= MAX_CONCURRENT_JOBS <= 64:
+    raise ValueError("MAX_CONCURRENT_JOBS must be between 1 and 64")
+
 
 log = logging.getLogger("worker")
 
@@ -19,51 +44,108 @@ def get_memory_mb() -> int:
         return 0
 
 
+def get_capabilities() -> dict:
+    capabilities = {
+        "job_types": ["fake"],
+        "accelerators": ["cpu"],
+        "memory_mb": get_memory_mb(),
+    }
+
+    # Optional GPU inventory
+    # Inventory does not mean the worker supports CUDA execution
+    gpu_name = os.environ.get("WORKER_GPU_NAME")
+    gpu_vram = os.environ.get("WORKER_GPU_VRAM_MB")
+
+    if gpu_name and gpu_vram:
+        try:
+            capabilities["gpu"] = {
+                "name": gpu_name,
+                "vram_mb": int(gpu_vram),
+            }
+        except ValueError:
+            log.warning("invalid WORKER_GPU_VRAM_MB; ignoring GPU inventory")
+
+    return capabilities
+
+
 def heartbeat_loop():
-    with httpx.Client(base_url=API_URL, headers=HEADERS, timeout=10) as c:
+    with httpx.Client(
+        base_url=API_URL,
+        headers=HEADERS,
+        timeout=10,
+    ) as client:
         while True:
             try:
-                c.post(f"/workers/{WORKER_ID}/heartbeat")
+                client.post(f"/workers/{WORKER_ID}/heartbeat")
             except httpx.HTTPError:
                 log.warning("heartbeat failed")
+
             time.sleep(HEARTBEAT_S)
 
 
 class MetricSink:
-    def __init__(self, client: httpx.Client, job_id: int,
-                 max_batch: int = 50, flush_every: float = 1.0):
-        self.client, self.job_id = client, job_id
-        self.max_batch, self.flush_every = max_batch, flush_every
+    def __init__(
+        self,
+        client: httpx.Client,
+        job_id: int,
+        max_batch: int = 50,
+        flush_every: float = 1.0,
+    ):
+        self.client = client
+        self.job_id = job_id
+        self.max_batch = max_batch
+        self.flush_every = flush_every
         self.buf: list[dict] = []
         self.last = time.monotonic()
 
-    def add(self, m: dict) -> None:
-        self.buf.append({"key": m["key"], "step": m["step"], "value": m["value"]})
-        if (len(self.buf) >= self.max_batch
-                or time.monotonic() - self.last >= self.flush_every):
+    def add(self, metric: dict) -> None:
+        self.buf.append({
+            "key": metric["key"],
+            "step": metric["step"],
+            "value": metric["value"],
+        })
+
+        if (
+            len(self.buf) >= self.max_batch
+            or time.monotonic() - self.last >= self.flush_every
+        ):
             self.flush()
 
     def flush(self) -> None:
         self.last = time.monotonic()
+
         if not self.buf:
             return
+
         batch = self.buf[:500]
+
         try:
-            r = self.client.post(
+            response = self.client.post(
                 f"/workers/{WORKER_ID}/jobs/{self.job_id}/metrics",
                 json={"metrics": batch},
             )
-            if r.status_code in (409, 422):
-                log.warning("metrics rejected (%s), dropping %d points",
-                            r.status_code, len(batch))
+
+            if response.status_code in (409, 422):
+                log.warning(
+                    "metrics rejected (%s), dropping %d points",
+                    response.status_code,
+                    len(batch),
+                )
                 del self.buf[:len(batch)]
                 return
-            r.raise_for_status()
+
+            response.raise_for_status()
             del self.buf[:len(batch)]
+
         except httpx.HTTPError:
-            log.warning("metric flush failed, %d buffered", len(self.buf))
-            if len(self.buf) > 5000:  # API down for a long time: drop oldest
-                del self.buf[: len(self.buf) - 5000]
+            log.warning(
+                "metric flush failed for job %s, %d buffered",
+                self.job_id,
+                len(self.buf),
+            )
+
+            if len(self.buf) > 5000:
+                del self.buf[:len(self.buf) - 5000]
 
 
 def check_job_status(client: httpx.Client, job_id: int) -> str:
@@ -97,99 +179,204 @@ def check_job_status(client: httpx.Client, job_id: int) -> str:
         return "RUNNING"
 
 
-def main():
-    logging.basicConfig(level=logging.INFO)
-    with httpx.Client(base_url=API_URL, headers=HEADERS, timeout=10) as c:
-        c.post("/workers/register", json={
+def execute_job(client: httpx.Client, job: dict) -> None:
+    """Execute and report one job."""
+
+    job_id = job["job_id"]
+    sink = MetricSink(client, job_id)
+
+    log.info("starting job %s", job_id)
+
+    try:
+        code, error = run_job(
+            job,
+            on_metric=sink.add,
+            check_status=lambda: check_job_status(client, job_id),
+        )
+
+        # Flush remaining metrics before reporting completion
+        for _ in range(3):
+            if not sink.buf:
+                break
+            sink.flush()
+
+        if code == 0:
+            response = client.post(
+                f"/workers/{WORKER_ID}/jobs/{job_id}/complete"
+            )
+        else:
+            response = client.post(
+                f"/workers/{WORKER_ID}/jobs/{job_id}/fail",
+                json={"error": error[-2000:]},
+            )
+
+        if response.status_code == 409:
+            log.warning(
+                "job %s completion rejected; ownership or state changed",
+                job_id,
+            )
+        else:
+            response.raise_for_status()
+
+        log.info(
+            "job %s finished with exit code %s",
+            job_id,
+            code,
+        )
+
+    except JobCancelled:
+        log.info("job %s cancelled; trainer terminated", job_id)
+
+    except JobOwnershipLost:
+        log.warning(
+            "job %s ownership lost; trainer terminated",
+            job_id,
+        )
+
+    except Exception as exc:
+        log.exception("job %s crashed", job_id)
+
+        try:
+            response = client.post(
+                f"/workers/{WORKER_ID}/jobs/{job_id}/fail",
+                json={"error": str(exc)[:4000]},
+            )
+
+            if response.status_code != 409:
+                response.raise_for_status()
+
+        except httpx.HTTPError:
+            log.exception(
+                "could not report failure for job %s",
+                job_id,
+            )
+
+
+def register_worker(client: httpx.Client) -> None:
+    response = client.post(
+        "/workers/register",
+        json={
             "worker_id": WORKER_ID,
             "platform": platform.system().lower(),
             "architecture": platform.machine().lower(),
             "runtime": "python-subprocess",
-            "agent_version": "0.1",
-            "capabilities": {
-                "job_types": ["fake"],
-                "accelerators": ["cpu"],
-                "memory_mb": get_memory_mb(),
-                "gpu": {
-                    "name": "GTX 1650 SUPER",
-                    "vram_mb": 4096,
-                },
-            },
+            "agent_version": "0.2",
+            "max_concurrent_jobs": MAX_CONCURRENT_JOBS,
+            "capabilities": get_capabilities(),
             "metadata": {},
-}).raise_for_status()
+        },
+    )
 
-        threading.Thread(target=heartbeat_loop, daemon=True).start()
+    response.raise_for_status()
 
-        while True:
-            try:
-                r = c.post(f"/workers/{WORKER_ID}/claim")
-                if r.status_code == 204:
+    log.info(
+        "registered worker %s with concurrency limit %d",
+        WORKER_ID,
+        MAX_CONCURRENT_JOBS,
+    )
+
+
+def main():
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
+    )
+
+    with httpx.Client(
+        base_url=API_URL,
+        headers=HEADERS,
+        timeout=10,
+    ) as client:
+
+        register_worker(client)
+
+        threading.Thread(
+            target=heartbeat_loop,
+            daemon=True,
+        ).start()
+
+        active_jobs = set()
+
+        log.info(
+            "worker started: %s (max concurrent jobs: %d)",
+            WORKER_ID,
+            MAX_CONCURRENT_JOBS,
+        )
+
+        with ThreadPoolExecutor(
+            max_workers=MAX_CONCURRENT_JOBS,
+            thread_name_prefix="mallard-job",
+        ) as executor:
+
+            while True:
+                # Collect completed jobs
+                completed = {
+                    future
+                    for future in active_jobs
+                    if future.done()
+                }
+
+                for future in completed:
+                    active_jobs.remove(future)
+
+                    # Surface unexpected errors from executor tasks
+                    try:
+                        future.result()
+                    except Exception:
+                        log.exception("unexpected job executor error")
+
+                # Wait for a slot if all workers are busy
+                if len(active_jobs) >= MAX_CONCURRENT_JOBS:
+                    completed, _ = wait(
+                        active_jobs,
+                        timeout=POLL_S,
+                        return_when=FIRST_COMPLETED,
+                    )
+
+                    for future in completed:
+                        active_jobs.remove(future)
+
+                        try:
+                            future.result()
+                        except Exception:
+                            log.exception("unexpected job executor error")
+
+                    continue
+
+                # Claim another job
+                try:
+                    response = client.post(
+                        f"/workers/{WORKER_ID}/claim"
+                    )
+
+                    if response.status_code == 204:
+                        time.sleep(POLL_S)
+                        continue
+
+                    response.raise_for_status()
+                    job = response.json()
+
+                except httpx.HTTPError:
+                    log.exception("claim failed")
                     time.sleep(POLL_S)
                     continue
-                r.raise_for_status()
-                job = r.json()
-            except httpx.HTTPError:
-                log.exception("claim failed")
-                time.sleep(POLL_S)
-                continue
 
-            job_id = job["job_id"]
-            sink = MetricSink(c, job_id)
+                job_id = job["job_id"]
 
-            try:
-                code, err = run_job(
-                    job,
-                    on_metric=sink.add,
-                    check_status=lambda: check_job_status(c, job_id),
-                )
-
-                for _ in range(3):
-                    if not sink.buf:
-                        break
-                    sink.flush()
-
-                if code == 0:
-                    response = c.post(
-                        f"/workers/{WORKER_ID}/jobs/{job_id}/complete"
-                    )
-                else:
-                    response = c.post(
-                        f"/workers/{WORKER_ID}/jobs/{job_id}/fail",
-                        json={"error": err[-2000:]},
-                    )
-
-                if response.status_code == 409:
-                    log.warning(
-                        "job %s completion rejected; ownership or state changed",
-                        job_id,
-                    )
-                else:
-                    response.raise_for_status()
-
-            except JobCancelled:
-                log.info("job %s cancelled; trainer terminated", job_id)
-
-            except JobOwnershipLost:
-                log.warning(
-                    "job %s ownership lost; trainer terminated",
+                log.info(
+                    "claimed job %s (%d/%d slots occupied)",
                     job_id,
+                    len(active_jobs) + 1,
+                    MAX_CONCURRENT_JOBS,
                 )
 
-            except Exception as exc:
-                log.exception("job %s crashed", job_id)
+                future = executor.submit(
+                    execute_job,
+                    client,
+                    job,
+                )
 
-                try:
-                    response = c.post(
-                        f"/workers/{WORKER_ID}/jobs/{job_id}/fail",
-                        json={"error": str(exc)},
-                    )
-                    if response.status_code != 409:
-                        response.raise_for_status()
-                except httpx.HTTPError:
-                    log.exception(
-                        "could not report failure for job %s",
-                        job_id,
-                    )
+                active_jobs.add(future)
 
 
 if __name__ == "__main__":
