@@ -1,10 +1,11 @@
+import os
 from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-import os
+from pydantic import ValidationError
 
 os.environ.setdefault(
     "DATABASE_URL",
@@ -14,6 +15,7 @@ os.environ.setdefault(
 from app.database import get_conn
 from app.workers import repository as workers_repo
 from app.workers.router import router
+from app.workers.schemas import WorkerRegister
 
 
 WORKER_TOKEN = "test-worker-token"
@@ -48,6 +50,7 @@ def worker():
         "architecture": "x86_64",
         "runtime": "python",
         "agent_version": "0.1.0",
+        "max_concurrent_jobs": 1,
         "capabilities": {"cpu": True},
         "metadata": {"hostname": "test-host"},
         "last_seen_at": now,
@@ -59,6 +62,11 @@ def worker():
 @pytest.fixture
 def auth_headers():
     return {"Authorization": f"Bearer {WORKER_TOKEN}"}
+
+
+# ---------------------------------------------------------------------------
+# Worker registry
+# ---------------------------------------------------------------------------
 
 
 def test_list_workers(client, auth_headers, worker, monkeypatch):
@@ -76,7 +84,10 @@ def test_list_workers(client, auth_headers, worker, monkeypatch):
     assert len(data) == 1
     assert data[0]["worker_id"] == "test-worker"
     assert data[0]["status"] == "ONLINE"
+    assert data[0]["agent_version"] == "0.1.0"
+    assert data[0]["max_concurrent_jobs"] == 1
     assert data[0]["capabilities"] == {"cpu": True}
+    assert data[0]["metadata"] == {"hostname": "test-host"}
 
 
 def test_list_workers_pagination(client, auth_headers, monkeypatch):
@@ -105,6 +116,11 @@ def test_list_workers_rejects_invalid_pagination(client, auth_headers):
     assert response.status_code == 422
 
 
+# ---------------------------------------------------------------------------
+# Worker details
+# ---------------------------------------------------------------------------
+
+
 def test_get_worker(client, auth_headers, worker, monkeypatch):
     monkeypatch.setattr(
         workers_repo,
@@ -120,6 +136,7 @@ def test_get_worker(client, auth_headers, worker, monkeypatch):
     assert data["worker_id"] == "test-worker"
     assert data["status"] == "ONLINE"
     assert data["agent_version"] == "0.1.0"
+    assert data["max_concurrent_jobs"] == 1
     assert data["metadata"] == {"hostname": "test-host"}
 
 
@@ -134,6 +151,11 @@ def test_get_unknown_worker(client, auth_headers, monkeypatch):
 
     assert response.status_code == 404
     assert response.json()["detail"] == "worker not found"
+
+
+# ---------------------------------------------------------------------------
+# Worker jobs
+# ---------------------------------------------------------------------------
 
 
 def test_get_worker_jobs(client, auth_headers, worker, monkeypatch):
@@ -186,6 +208,11 @@ def test_get_jobs_for_unknown_worker(client, auth_headers, monkeypatch):
     assert response.json()["detail"] == "worker not found"
 
 
+# ---------------------------------------------------------------------------
+# Worker online/offline status
+# ---------------------------------------------------------------------------
+
+
 def test_worker_offline_status(client, auth_headers, worker, monkeypatch):
     offline_worker = {
         **worker,
@@ -218,6 +245,11 @@ def test_worker_online_status(client, auth_headers, worker, monkeypatch):
     assert response.json()["status"] == "ONLINE"
 
 
+# ---------------------------------------------------------------------------
+# Authentication
+# ---------------------------------------------------------------------------
+
+
 def test_workers_require_authentication(client):
     response = client.get("/workers")
 
@@ -231,3 +263,43 @@ def test_workers_reject_invalid_token(client):
     )
 
     assert response.status_code == 401
+
+
+# ---------------------------------------------------------------------------
+# Worker concurrency configuration
+# ---------------------------------------------------------------------------
+
+
+def test_worker_concurrency_defaults_to_one():
+    payload = WorkerRegister(
+        worker_id="test-worker",
+        platform="linux",
+        architecture="x86_64",
+        runtime="python",
+    )
+
+    assert payload.max_concurrent_jobs == 1
+
+
+def test_worker_concurrency_accepts_custom_limit():
+    payload = WorkerRegister(
+        worker_id="test-worker",
+        platform="linux",
+        architecture="x86_64",
+        runtime="python",
+        max_concurrent_jobs=4,
+    )
+
+    assert payload.max_concurrent_jobs == 4
+
+
+@pytest.mark.parametrize("limit", [0, 65, -1])
+def test_worker_concurrency_rejects_invalid_limit(limit):
+    with pytest.raises(ValidationError):
+        WorkerRegister(
+            worker_id="test-worker",
+            platform="linux",
+            architecture="x86_64",
+            runtime="python",
+            max_concurrent_jobs=limit,
+        )

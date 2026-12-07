@@ -10,6 +10,7 @@ class WorkerRegister(BaseModel):
     architecture: str
     runtime: str
     agent_version: str | None = None
+    max_concurrent_jobs: int = Field(default=1, ge=1, le=64)
     capabilities: dict[str, Any] = Field(default_factory=dict)
     metadata: dict[str, Any] = Field(default_factory=dict)
 
@@ -20,6 +21,7 @@ class WorkerResponse(BaseModel):
     architecture: str
     runtime: str
     last_seen_at: datetime
+    max_concurrent_jobs: int = 1
 
 
 class WorkerListItem(BaseModel):
@@ -28,6 +30,7 @@ class WorkerListItem(BaseModel):
     architecture: str
     runtime: str
     agent_version: str | None = None
+    max_concurrent_jobs: int = 1
     capabilities: dict[str, Any] = Field(default_factory=dict)
     metadata: dict[str, Any] = Field(default_factory=dict)
     last_seen_at: datetime

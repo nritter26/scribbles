@@ -60,9 +60,10 @@ def register(payload: WorkerRegister, conn=Depends(get_conn)):
         payload.architecture,
         payload.runtime,
         payload.agent_version,
+        payload.max_concurrent_jobs,
         payload.capabilities,
         payload.metadata,
-    )
+)
     for job in workers_repo.requeue_orphaned_jobs_of_worker(
         conn, payload.worker_id
     ):

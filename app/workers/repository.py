@@ -1,28 +1,6 @@
 from psycopg.types.json import Jsonb
 from app.jobs import repository as jobs_repo
 
-def upsert_worker(conn, worker_id, platform, architecture, runtime,
-                  agent_version, capabilities, metadata):
-    return conn.execute(
-        """
-        INSERT INTO workers (worker_id, platform, architecture, runtime,
-                             agent_version, capabilities, metadata)
-        VALUES (%s, %s, %s, %s, %s, %s, %s)
-        ON CONFLICT (worker_id) DO UPDATE
-        SET platform = EXCLUDED.platform,
-            architecture = EXCLUDED.architecture,
-            runtime = EXCLUDED.runtime,
-            agent_version = EXCLUDED.agent_version,
-            capabilities = EXCLUDED.capabilities,
-            metadata = EXCLUDED.metadata,
-            last_seen_at = NOW(),
-            updated_at = NOW()
-        RETURNING *
-        """,
-        (worker_id, platform, architecture, runtime, agent_version,
-         Jsonb(capabilities), Jsonb(metadata)),
-    ).fetchone()
-
 
 def touch_worker(conn, worker_id: str):
     return conn.execute(
@@ -36,6 +14,23 @@ def touch_worker(conn, worker_id: str):
 
 
 def claim_job_for_worker(conn, worker_id: str):
+    # Lock this worker before checking capacity.
+    # The separate statement ensures a fresh snapshot after waiting
+    # for another claim transaction to finish.
+    worker = conn.execute(
+        """
+        SELECT max_concurrent_jobs
+        FROM workers
+        WHERE worker_id = %s
+          AND last_seen_at >= NOW() - INTERVAL '60 seconds'
+        FOR UPDATE
+        """,
+        (worker_id,),
+    ).fetchone()
+
+    if worker is None:
+        return None
+
     return conn.execute(
         """
         WITH next_job AS (
@@ -46,16 +41,24 @@ def claim_job_for_worker(conn, worker_id: str):
               AND j.execution_target = 'worker'
               AND (j.retry_after IS NULL OR j.retry_after <= NOW())
 
+              -- Enforce worker concurrency limit
+              AND (
+                  SELECT COUNT(*)
+                  FROM jobs active
+                  WHERE active.worker_id = w.worker_id
+                    AND active.job_status = 'RUNNING'
+              ) < w.max_concurrent_jobs
+
               -- Worker must be online
               AND w.last_seen_at >= NOW() - INTERVAL '60 seconds'
 
-              -- Worker must support this workload type
+              -- Supported workload type
               AND (
                   COALESCE(w.capabilities->'job_types', '[]'::jsonb)
                   ? (j.config->>'type')
               )
 
-              -- CPU is the baseline; CUDA must be explicitly advertised
+              -- Accelerator matching
               AND (
                   COALESCE(j.requirements->>'accelerator', 'cpu') = 'cpu'
                   OR (
@@ -67,21 +70,21 @@ def claim_job_for_worker(conn, worker_id: str):
                   )
               )
 
-              -- Platform restriction, if specified
+              -- Platform restriction
               AND (
                   j.requirements->'platforms' IS NULL
                   OR j.requirements->'platforms' = 'null'::jsonb
                   OR j.requirements->'platforms' ? w.platform
               )
 
-              -- Architecture restriction, if specified
+              -- Architecture restriction
               AND (
                   j.requirements->'architectures' IS NULL
                   OR j.requirements->'architectures' = 'null'::jsonb
                   OR j.requirements->'architectures' ? w.architecture
               )
 
-              -- Minimum system memory requirement
+              -- Minimum system memory
               AND (
                   CASE
                       WHEN w.capabilities->>'memory_mb' ~ '^[0-9]+$'
@@ -214,3 +217,46 @@ def requeue_orphaned_jobs_of_worker(conn, worker_id: str):
         if job is not None:
             updated.append(job)
     return updated
+
+
+def upsert_worker(
+    conn,
+    worker_id,
+    platform,
+    architecture,
+    runtime,
+    agent_version,
+    max_concurrent_jobs,
+    capabilities,
+    metadata,
+):
+    return conn.execute(
+        """
+        INSERT INTO workers (
+            worker_id, platform, architecture, runtime,
+            agent_version, max_concurrent_jobs, capabilities, metadata
+        )
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+        ON CONFLICT (worker_id) DO UPDATE
+        SET platform = EXCLUDED.platform,
+            architecture = EXCLUDED.architecture,
+            runtime = EXCLUDED.runtime,
+            agent_version = EXCLUDED.agent_version,
+            max_concurrent_jobs = EXCLUDED.max_concurrent_jobs,
+            capabilities = EXCLUDED.capabilities,
+            metadata = EXCLUDED.metadata,
+            last_seen_at = NOW(),
+            updated_at = NOW()
+        RETURNING *
+        """,
+        (
+            worker_id,
+            platform,
+            architecture,
+            runtime,
+            agent_version,
+            max_concurrent_jobs,
+            Jsonb(capabilities),
+            Jsonb(metadata),
+        ),
+    ).fetchone()
