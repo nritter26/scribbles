@@ -4,7 +4,8 @@
 **Project:** Mallard Cloud  
 **Category:** Self-hosted Compute & GPU Job Orchestration Platform  
 **Status:** Early Development / Working Prototype  
-**Architecture:** Hybrid Kubernetes + Heterogeneous Compute Workers
+**Architecture:** Hybrid Kubernetes (push) + Pull-based Heterogeneous Workers  
+**Last updated:** 2026-12-07
 
 ---
 
@@ -14,11 +15,11 @@ Mallard Cloud is a self-hosted compute platform designed to manage and execute w
 
 Its initial focus is GPU-based machine learning workloads, using Kubernetes to schedule and execute jobs on available hardware.
 
-The platform is progressively expanding beyond Kubernetes-managed workloads toward a unified compute environment capable of managing Linux servers, mini PCs, and Android devices as independent compute workers.
+The platform is expanding beyond Kubernetes-managed workloads toward a unified compute environment that manages Linux servers, mini PCs, and Android devices as independent compute workers.
 
 The platform aims to provide an educational and extensible alternative to understanding cloud infrastructure by implementing its own job management, scheduling, resource management, worker coordination, and observability capabilities.
 
-The long-term vision is to create an AWS-inspired private compute platform that makes efficient use of available homelab hardware, regardless of operating system, architecture, or execution environment.
+The long-term vision is an AWS-inspired private compute platform that makes efficient use of available homelab hardware, regardless of operating system, architecture, or execution environment.
 
 **Core architectural principle:**
 
@@ -26,151 +27,118 @@ Mallard Cloud owns the control plane and worker coordination layer. Individual w
 
 ## 2. Core Architecture
 
-The evolving architecture consists of the following components:
-
 | Component | Technology | Responsibility |
 |---|---|---|
-| API Server | Python, FastAPI | Accepts job requests and exposes platform information |
-| Database | PostgreSQL | Stores jobs, workers, configurations, assignments, and lifecycle timestamps |
-| Job Dispatcher | Python | Claims queued jobs and coordinates workload submission |
-| Job Reconciler | Python | Reconciles workload execution state with PostgreSQL |
+| API Server | Python, FastAPI | Accepts job requests, serves job and metric data, hosts the worker protocol |
+| Database | PostgreSQL | Stores jobs, workers, metrics, assignments, and lifecycle timestamps |
+| Job Dispatcher | Python | Claims queued jobs and submits them to Kubernetes (push path) |
+| Job Reconciler | Python | Reconciles Kubernetes execution state with PostgreSQL |
 | Kubernetes Orchestrator | Kubernetes / K3s | Manages containerized workloads |
+| Worker Registry | PostgreSQL, FastAPI | Worker identities, capabilities, and heartbeats |
+| Pull Worker Client | Python (`worker/`) | Registers, polls for jobs, runs trainers, streams metrics, reports results |
+| Worker Reaper | Python | Fails running jobs whose worker stopped sending heartbeats |
 | GPU Workers | NVIDIA GPU, PyTorch | Execute GPU-based machine learning workloads |
-| Worker Registry | PostgreSQL, FastAPI | Maintains worker identities, capabilities, and heartbeat information |
-| Worker Agent | Go (planned) | Communicates with Mallard Cloud and executes assigned workloads |
-| Observability | Prometheus, Grafana | Collects infrastructure, worker, and workload metrics |
+| Native Worker Agent | Go (planned) | Possible replacement for the Python client on constrained devices |
+| Observability | Prometheus, Grafana | Infrastructure, worker, and workload metrics |
 
 ### Execution Architecture
 
-The platform is evolving toward a hybrid execution model:
+Two execution paths share one job queue in PostgreSQL:
 
 ```text
                      Client
                        |
                        v
-                 FastAPI Server
-                       |
-                       v
-                  PostgreSQL
-                 +---------+
-                 | Jobs    |
-                 | Workers |
-                 +---------+
-                       |
-                       v
-                Job Dispatcher
-                       |
-                Worker Selection
-                       |
-          +------------+------------+
-          |            |            |
-          v            v            v
-      Kubernetes    Linux       Android
-      Execution     Workers     Workers
-          |            |            |
-      GPU Jobs     Native Jobs  Termux Jobs
-          |            |            |
-          +------------+------------+
-                       |
-                       v
-                Result Collector
-                       |
-                 PostgreSQL
-                       |
-                       v
-                    MLflow
+                 FastAPI Server  <------------------+
+                       |                            |
+                       v                            | HTTPS/HTTP (pull)
+                  PostgreSQL                        |
+                 +---------+          register, heartbeat, claim,
+                 | Jobs    |          metrics, complete / fail
+                 | Workers |                        |
+                 | Metrics |                        |
+                 +---------+                        |
+                    |    |                          |
+        push path   |    |   pull path              |
+                    v    +------------------> Pull workers
+            Job Dispatcher                   (GPU boxes, mini PCs,
+                    |                         Android / Termux)
+                    v
+               Kubernetes
+                    |
+                GPU Jobs
+                    |
+                    v
+          Job Reconciler -> PostgreSQL
 ```
 
-Kubernetes remains an important execution backend, but it is no longer intended to define the boundaries of the entire compute platform.
+- **Push path (Kubernetes):** the dispatcher claims a queued job, creates a Kubernetes Job, and the reconciler tracks it.
+- **Pull path (workers):** a worker registers, heartbeats, and claims jobs itself over HTTP. No inbound connectivity to the worker is required, which is what makes Android and other constrained devices viable.
+
+Kubernetes remains an important execution backend, but it no longer defines the boundaries of the platform.
 
 ## 3. Job Management
 
-The platform uses an asynchronous job-submission model.
-
-Clients submit jobs through the REST API. Jobs are initially persisted in PostgreSQL with a `QUEUED` status.
-
-A background dispatcher periodically checks the queue and claims eligible jobs.
-
-Depending on the workload type and worker assignment, jobs will eventually be dispatched to either Kubernetes or a native worker agent.
+The platform uses an asynchronous job-submission model. Clients submit jobs through the REST API, and jobs are persisted in PostgreSQL with a `QUEUED` status.
 
 ### Job Lifecycle
 
 ```text
-QUEUED
-   |
-   v
-SUBMITTING
-   |
-   v
-RUNNING
-   |
-   +-----------> SUCCEEDED
-   |
-   +-----------> FAILED
+Push path (Kubernetes):
 
-QUEUED / SUBMITTING / RUNNING
-   |
-   +-----------> CANCELLED
+QUEUED -> SUBMITTING -> RUNNING -> SUCCEEDED
+                           |
+                           +-----> FAILED
+
+Pull path (worker):
+
+QUEUED -> RUNNING -> SUCCEEDED
+             |
+             +-----> FAILED   (reported by the worker, or "worker lost" from the reaper)
+
+QUEUED / SUBMITTING / RUNNING -> CANCELLED
 ```
+
+A pull worker claims a job directly into `RUNNING`, because claiming and starting are the same moment for a worker. The `worker_id`, `assigned_at`, and `started_at` columns are set in that single update.
 
 ### Supported Job Types
 
-The current submission service supports:
+The submission service currently accepts:
 
-- `gpu_demo` — GPU training demonstration using PyTorch.
+- `gpu_demo` — GPU training demonstration using PyTorch (Kubernetes path).
+- `fake` — synthetic trainer that emits a decreasing loss curve. Used to validate the worker protocol end to end.
 
-Additional configurations are defined in the API schemas:
-
-- `fake`
-- `mnist_mlp`
-
-However, the submission service currently only allows `gpu_demo`. The other workload types require further integration before they can be submitted through the platform.
+`mnist_mlp` is defined in the API schemas but is not yet accepted by the submission service, and the pull worker does not have a trainer for it yet.
 
 ### Job Information
 
 Each job record contains:
 
-- Job ID
-- Job status
-- Job configuration (JSONB)
-- Error information
-- MLflow run ID
-- Assigned worker ID (nullable)
-- Assignment timestamp (nullable)
-- Creation timestamp
-- Start timestamp
-- Completion timestamp
-- Last update timestamp
-
-All timestamps use PostgreSQL `TIMESTAMPTZ`.
+- Job ID, job status, job configuration (JSONB), error information, MLflow run ID
+- Assigned worker ID (nullable) and assignment timestamp (nullable)
+- Creation, start, completion, and last-update timestamps (`TIMESTAMPTZ`)
 
 ### Job Configuration
 
-Workload configuration is validated through Pydantic models using a discriminated union based on the `type` field.
+Workload configuration is validated through Pydantic models using a discriminated union on the `type` field, so each workload can define its own configuration without a separate submission API.
 
-This allows different workloads to have their own configuration requirements without introducing an entirely separate job submission API.
+Example (`fake`):
+
+```json
+{
+  "config": {
+    "type": "fake",
+    "steps": 100,
+    "delay_s": 0.1
+  }
+}
+```
 
 ## 4. Concurrency and Queue Management
 
-Mallard Cloud previously enforced a single-active-job restriction across the entire platform.
+The previous global single-active-job restriction (an advisory lock plus a partial unique index) has been removed.
 
-This restriction has been removed to support concurrent execution and future multi-worker scheduling.
-
-### Previous Architecture
-
-The previous implementation used:
-
-- PostgreSQL transaction-level advisory locking.
-- Row-level locking.
-- A unique partial index preventing multiple active jobs.
-
-The database enforced a maximum of one job in the `SUBMITTING` or `RUNNING` state.
-
-### Current Architecture
-
-The global execution restriction has been removed.
-
-Job claiming uses PostgreSQL row-level locking with:
+Job claiming uses PostgreSQL row-level locking:
 
 ```sql
 SELECT job_id
@@ -181,11 +149,7 @@ LIMIT 1
 FOR UPDATE SKIP LOCKED;
 ```
 
-This allows multiple dispatchers to claim different queued jobs without waiting on jobs already claimed by other transactions.
-
-The claim operation updates the selected job to `SUBMITTING`.
-
-### Concurrency Model
+Several claimers (the dispatcher and any number of pull workers) can therefore take different queued jobs without blocking each other.
 
 ```text
                  PostgreSQL
@@ -196,49 +160,31 @@ The claim operation updates the selected job to `SUBMITTING`.
           |           |           |
         Job 101     Job 102     Job 103
           |           |           |
-      Dispatcher A Dispatcher B Dispatcher C
-          |           |           |
-          v           v           v
-       Worker A    Worker B    Worker C
+     Dispatcher    Worker A    Worker B
 ```
 
-The database no longer imposes a global single-job restriction.
-
-Actual execution concurrency will be controlled through worker availability, resource capacity, and scheduling policies.
-
-**Important distinction:** Concurrent job claiming is implemented at the database level. Full resource-aware, multi-worker scheduling remains under development.
+**Important distinction:** concurrent job claiming is implemented and exercised. Routing jobs to the *right kind* of worker is not (see Known Limitations).
 
 ## 5. Worker Management
 
-Worker management introduces an abstraction between the Mallard Cloud control plane and the machines executing workloads.
+A worker is an independently registered compute resource. Workers do not need to run Kubernetes or Docker.
 
-A worker is an independently registered compute resource capable of accepting compatible workloads.
+### Worker Protocol (implemented)
 
-Workers do not need to run Kubernetes or Docker.
-
-### Worker Architecture
+All worker endpoints require a bearer token (`Authorization: Bearer <WORKER_TOKEN>`).
 
 ```text
-                 Mallard Cloud
-                       |
-                Worker Registry
-                       |
-                 Job Scheduler
-                       |
-                Worker Protocol
-                       |
-          +------------+------------+
-          |            |            |
-        Linux        Mini PC      Android
-        Worker       Worker       Worker
-          |            |            |
-        Docker       Native       Termux
-        /K3s          Runtime      Python
+register -> loop { claim -> run trainer -> stream metrics -> complete | fail }
+                \-> heartbeat every 15 s (separate thread)
 ```
 
-### Worker Information
+- **Register:** idempotent upsert on `worker_id`; refreshes capabilities and `last_seen_at`.
+- **Heartbeat:** every 15 seconds. An unknown worker gets a 404 and must register again.
+- **Claim:** returns `200` with the job, or `204` when the queue is empty. Also counts as a heartbeat.
+- **Metrics:** batched (up to 50 points or 1 second). The API rejects batches for jobs the worker does not own or that are no longer running.
+- **Complete / fail:** only the worker that owns the job can finish it.
 
-The worker registry stores:
+### Worker Information
 
 | Field | Description |
 |---|---|
@@ -249,46 +195,28 @@ The worker registry stores:
 | `agent_version` | Worker agent version |
 | `capabilities` | Supported workloads and resources (JSONB) |
 | `metadata` | Hardware and additional device information (JSONB) |
-| `created_at` | Registration timestamp |
-| `last_seen_at` | Most recent heartbeat |
-| `updated_at` | Last registry update |
+| `created_at` / `last_seen_at` / `updated_at` | Registry timestamps |
 
-### Worker Database
+### Worker Availability and Loss Detection
 
-A dedicated PostgreSQL `workers` table has been introduced.
+Availability is derived from heartbeat timestamps, not from a worker's own declaration.
 
-Its initial structure supports:
+The reaper runs every 15 seconds and fails any `RUNNING` job whose worker has not been seen for 60 seconds, with the error `worker lost`. This was verified by killing a worker mid-job.
 
-- Worker registration.
-- Persistent worker identity.
-- Capability storage.
-- Hardware metadata.
-- Heartbeat tracking.
+### Worker Classes (design)
 
-The `jobs` table also includes:
+Workers are grouped by what they can run. The same categories are used in Portainer today and are intended to become platform-level scheduling attributes:
 
-- `worker_id` — nullable foreign key referencing the assigned worker.
-- `assigned_at` — timestamp indicating when the worker assignment occurred.
+| Class | Definition | Example hardware |
+|---|---|---|
+| `gpu-worker-hi` | NVIDIA GPU with more than 3 GB VRAM | GTX 1650 SUPER, GTX 1060 |
+| `gpu-worker-lo` | NVIDIA GPU with less than 3 GB VRAM | GTX 750 Ti |
+| `cpu-worker` | No NVIDIA GPU | Mini PCs |
+| `android-worker` | Termux on Android, pulls jobs over the API | Huawei Mate 20 Pro |
 
-Worker registration and heartbeat API endpoints are planned.
+Jobs will declare the class and minimum tier they need; a `lo` job may run on a `hi` worker but not the reverse. VRAM will be stored as a number and the tier derived from it.
 
-### Worker Availability
-
-Worker availability will be calculated from heartbeat timestamps rather than relying on a worker's own online/offline declaration.
-
-For example:
-
-```sql
-last_seen_at > NOW() - INTERVAL '90 seconds'
-```
-
-The heartbeat timeout will be configurable.
-
-### Worker Capabilities
-
-Workers will declare their supported execution capabilities.
-
-Example:
+### Capabilities Example
 
 ```json
 {
@@ -306,37 +234,51 @@ Example:
 }
 ```
 
-The scheduler will use these capabilities to determine workload compatibility.
+## 6. Metrics
 
-## 6. Kubernetes Integration
+Training metrics are stored in PostgreSQL and exposed through the API.
 
-Kubernetes remains the primary execution backend for containerized GPU workloads.
+```text
+metrics(metric_id, job_id, key, step, ts, value)
+UNIQUE (job_id, key, step)
+```
+
+- The unique key makes retries safe: workers can re-send a batch after a network failure and the insert uses `ON CONFLICT DO NOTHING`. Verified by restarting the API mid-job.
+- `ts` is the insert time of the batch, so points in the same batch share a timestamp. Use `step` as the x-axis.
+- Volumes are small (an MNIST MLP is on the order of 10^4 rows per job), so plain PostgreSQL is sufficient and TimescaleDB is not needed.
+
+`GET /jobs/{job_id}/metrics` supports:
+
+| Parameter | Description |
+|---|---|
+| `key` | Filter by metric name, e.g. `loss_train` |
+| `after_id` | Return only points with `metric_id` greater than this (incremental polling, future WebSocket live view) |
+| `limit` | 1 to 5000, default 1000 |
+
+## 7. Kubernetes Integration
+
+Kubernetes remains the execution backend for containerized GPU workloads.
 
 The current implementation:
 
 - Creates Kubernetes Jobs through the Kubernetes Python client.
 - Uses a dedicated trainer container image.
-- Requests NVIDIA GPU resources.
-- Applies memory resource limits.
+- Requests NVIDIA GPU resources and applies memory limits.
 - Uses the NVIDIA runtime class.
 - Targets the configured GPU worker node.
 - Mounts a host directory for training checkpoints.
 
-The current GPU execution environment has been verified using:
+GPU execution has been verified on:
 
 - NVIDIA GeForce GTX 1650 SUPER
 - NVIDIA GeForce GTX 1060
 - NVIDIA GeForce GTX 750 Ti
 
-Kubernetes is treated as an execution backend rather than a requirement for every Mallard Cloud worker.
+The Kubernetes controller can be switched off with `ENABLE_K8S_CONTROLLER=0`, which is how pull workers are tested without the dispatcher competing for jobs. The reconciler only considers jobs without a `worker_id`.
 
-Native workers will eventually execute compatible jobs without container orchestration.
+## 8. Android Compute Worker
 
-## 7. Android Compute Worker
-
-Mallard Cloud has successfully established its first non-Linux, rootless compute experiment using a Huawei Mate 20 Pro running Android 10 and Termux.
-
-The device operates as an independently monitored edge node.
+Mallard Cloud has established its first non-Linux, rootless compute experiment using a Huawei Mate 20 Pro running Android 10 and Termux.
 
 ### Android Environment
 
@@ -355,60 +297,17 @@ The device operates as an independently monitored edge node.
 
 ### Monitoring Integration
 
-The Android device runs a custom Prometheus exporter directly inside Termux.
+A custom Prometheus exporter runs inside Termux and provides uptime, memory, storage, CPU frequency, battery percentage/temperature/voltage/current, charging status, exporter memory, and collector availability.
 
-The exporter provides:
+Restricted Android kernel interfaces prevent device-wide CPU utilization, network traffic, and thermal-zone metrics. Those collectors are intentionally excluded rather than reporting misleading values.
 
-- Device uptime.
-- Memory information.
-- Storage information.
-- CPU frequency for available cores.
-- Battery percentage.
-- Battery temperature.
-- Battery voltage.
-- Battery current.
-- Charging status.
-- Exporter process memory.
-- Collector availability.
+The exporter is integrated with Prometheus, Grafana (`EDGE WORKERS` section of the cluster dashboard), and Alertmanager (battery alerts), runs persistently under tmux, and starts automatically with Termux:Boot. The device has a DHCP reservation.
 
-Restricted Android kernel interfaces prevent access to some metrics, including device-wide CPU utilization, network traffic, and thermal-zone information.
-
-These collectors are intentionally excluded rather than reporting misleading values.
-
-### Infrastructure Integration
-
-The Android exporter is integrated with the existing Prometheus deployment.
-
-Grafana includes Android panels inside the existing Mallard cluster dashboard under the `EDGE WORKERS` section.
-
-The Android node also has:
-
-- Persistent exporter execution through tmux.
-- Automatic startup using Termux:Boot.
-- A dedicated DHCP reservation.
-- Prometheus scraping.
-- Battery alerting through the existing Alertmanager pipeline.
-
-Android is represented as an edge compute resource, not a Kubernetes node.
+Android is an edge compute resource, not a Kubernetes node. It is intended to join the platform through the pull protocol.
 
 ### Local Machine Learning Experiment
 
-A CPU-only MNIST training experiment has been successfully executed directly on Android using NumPy.
-
-The experiment used:
-
-| Parameter | Value |
-|---|---:|
-| Training samples | 10,000 |
-| Test samples | 2,000 |
-| Input neurons | 784 |
-| Hidden neurons | 64 |
-| Output neurons | 10 |
-| Batch size | 128 |
-| Epochs | 2 |
-| Framework | NumPy |
-
-Results:
+A CPU-only MNIST training experiment ran directly on Android with NumPy (10,000 training samples, 2,000 test samples, 784-64-10 network, batch size 128, 2 epochs).
 
 | Metric | Epoch 1 | Epoch 2 |
 |---|---:|---:|
@@ -417,104 +316,121 @@ Results:
 | Test loss | 0.7057 | 0.5374 |
 | Test accuracy | 79.15% | 85.15% |
 
-The resulting model was successfully saved as a NumPy `.npz` artifact.
+The model was saved as a NumPy `.npz` artifact. This ran locally and is not yet integrated with the job scheduler.
 
-This demonstrates that Android can execute small machine learning workloads independently.
+## 9. Background Processing
 
-However, this experiment was performed locally and has not yet been integrated with the Mallard Cloud job scheduler.
+**Job Dispatcher (push path)**
 
-## 8. Background Processing
+- Claims queued jobs and sets them to `SUBMITTING`.
+- Submits workloads to Kubernetes and records submission failures.
 
-Two primary background responsibilities currently operate within the platform.
+**Job Reconciler (push path)**
 
-**Job Dispatcher**
+- Checks active Kubernetes-backed jobs and updates PostgreSQL for running, completed, or failed workloads.
 
-- Searches for queued jobs.
-- Claims eligible jobs.
-- Changes job status to `SUBMITTING`.
-- Submits workloads to Kubernetes.
-- Records submission failures.
+**Worker Reaper (pull path)**
 
-**Job Reconciler**
+- Runs every 15 seconds.
+- Fails `RUNNING` jobs whose worker's `last_seen_at` is older than 60 seconds.
 
-- Checks active jobs in Kubernetes.
-- Detects running workloads.
-- Detects completed workloads.
-- Detects failed workloads.
-- Updates PostgreSQL accordingly.
+## 10. API Specification
 
-The dispatcher and reconciler currently work together to maintain job lifecycle consistency.
-
-Future worker-agent communication will introduce additional responsibilities:
-
-**Worker Coordinator (planned)**
-
-- Maintains worker registration.
-- Processes worker heartbeats.
-- Tracks worker availability.
-- Matches workload requirements with worker capabilities.
-- Assigns compatible jobs.
-- Tracks worker execution progress.
-
-## 9. API Specification
-
-### Currently Implemented
+### Jobs
 
 | Method | Endpoint | Description |
 |---|---|---|
-| POST | `/jobs` | Submit a new job |
-| GET | `/jobs` | List jobs |
-| GET | `/jobs/{job_id}` | Retrieve a specific job |
+| POST | `/jobs` | Submit a new job (`201 Created`) |
+| GET | `/jobs` | List jobs (`job_status`, `limit`, `offset`) |
+| GET | `/jobs/{job_id}` | Retrieve a job |
+| GET | `/jobs/{job_id}/metrics` | Retrieve a job's metrics (`key`, `after_id`, `limit`) |
 
-Successful job submission returns HTTP `201 Created`.
-
-### Planned Worker API
+### Worker protocol (bearer token required)
 
 | Method | Endpoint | Description |
 |---|---|---|
-| POST | `/workers/register` | Register a compute worker |
-| POST | `/workers/{worker_id}/heartbeat` | Update worker heartbeat |
+| POST | `/workers/register` | Register or refresh a worker |
+| POST | `/workers/{worker_id}/heartbeat` | Update `last_seen_at` |
+| POST | `/workers/{worker_id}/claim` | Claim the next queued job (`200` job / `204` none) |
+| POST | `/workers/{worker_id}/jobs/{job_id}/metrics` | Submit a batch of metric points |
+| POST | `/workers/{worker_id}/jobs/{job_id}/complete` | Mark the job succeeded |
+| POST | `/workers/{worker_id}/jobs/{job_id}/fail` | Mark the job failed with an error |
+
+### Planned
+
+| Method | Endpoint | Description |
+|---|---|---|
 | GET | `/workers` | List registered workers |
-| GET | `/workers/{worker_id}` | Retrieve worker details |
+| GET | `/workers/{worker_id}` | Worker details |
+| GET | `/jobs/{job_id}/logs` | Job log retrieval |
+| WS | `/jobs/{job_id}/stream` | Live metric stream |
 
-### Planned Job Execution API
+Artifact upload endpoints will be designed during the artifacts phase.
 
-The worker protocol will eventually provide operations for:
+## 11. Running Locally
 
-- Requesting compatible jobs.
-- Receiving job configurations.
-- Reporting execution progress.
-- Reporting job completion or failure.
-- Uploading job artifacts.
+### Configuration
 
-The final endpoint design will be determined during worker-agent implementation.
+| Variable | Used by | Description |
+|---|---|---|
+| `DATABASE_URL` | API | PostgreSQL connection string |
+| `WORKER_TOKEN` | API, worker | Shared bearer token for the worker protocol |
+| `ENABLE_K8S_CONTROLLER` | API | `1` (default) runs the dispatcher/reconciler, `0` disables them |
+| `API_URL` | worker | Base URL of the API |
+| `WORKER_ID` | worker | Worker identity (defaults to the hostname) |
 
-## 10. Observability and Monitoring
+### Steps
 
-Mallard Cloud uses the existing homelab observability infrastructure.
+```bash
+# 1. Apply migrations
+./migrate.sh
+
+# 2. Start the API (without the Kubernetes controller, for pull-worker testing)
+ENABLE_K8S_CONTROLLER=0 uv run uvicorn app.main:app --port 8000
+
+# 3. Start a worker (from the project root, as a module)
+API_URL=http://localhost:8000 \
+WORKER_TOKEN=<token> \
+WORKER_ID=laptop-test \
+uv run python -m worker.main
+
+# 4. Submit a job
+curl -s -X POST http://localhost:8000/jobs \
+  -H 'Content-Type: application/json' \
+  -d '{"config": {"type": "fake", "steps": 100, "delay_s": 0.1}}'
+
+# 5. Read the metrics
+curl -s "http://localhost:8000/jobs/<id>/metrics?key=loss_train&limit=5"
+```
+
+For workers on other machines, start uvicorn with `--host 0.0.0.0` and point `API_URL` at an address the worker can reach.
+
+### Project Layout
+
+```text
+app/
+  main.py           FastAPI app, lifespan (reaper, optional K8s controller)
+  database.py       connection pool
+  jobs/             job API, repository, schemas, service
+  workers/          worker protocol: router, repository, schemas, reaper
+  kubernetes/       dispatcher, reconciler, controller, Kubernetes Job builder
+  migrations/       goose SQL migrations
+worker/             pull client: main loop, trainer runner, trainers/
+```
+
+## 12. Observability and Monitoring
 
 | Component | Responsibility |
 |---|---|
 | Prometheus | Metrics collection |
 | Grafana | Monitoring dashboards |
 | Alertmanager | Alert routing |
-| PostgreSQL | Job and worker state |
+| PostgreSQL | Job, worker, and training-metric state |
 | MLflow | Experiment tracking |
 
-Current monitoring covers:
+Current monitoring covers GPU utilization, host CPU and memory, Docker container health, Kubernetes node and pod health, job execution, Android device health, battery monitoring, and worker exporter availability.
 
-- GPU utilization.
-- Host CPU and memory.
-- Docker container health.
-- Kubernetes node and pod health.
-- Job execution.
-- Android device health.
-- Battery monitoring.
-- Worker exporter availability.
-
-The existing cluster dashboard combines infrastructure and edge-worker visibility while keeping Kubernetes node accounting separate from independent compute workers.
-
-## 11. Current Implementation Status
+## 13. Current Implementation Status
 
 | Capability | Status |
 |---|---|
@@ -522,123 +438,111 @@ The existing cluster dashboard combines infrastructure and edge-worker visibilit
 | PostgreSQL persistence | Implemented |
 | Job state management | Implemented |
 | Asynchronous job queue | Implemented |
-| Background dispatcher | Implemented |
-| Background reconciliation | Implemented |
-| Kubernetes integration | Implemented |
-| GPU workload execution | Verified |
+| Kubernetes dispatcher and reconciler | Implemented |
+| GPU workload execution on Kubernetes | Verified |
 | MLflow integration | Implemented |
-| Job timestamps | Implemented |
-| PostgreSQL concurrent job claiming | Implemented foundation |
 | Global single-active-job restriction | Removed |
 | `FOR UPDATE SKIP LOCKED` job claiming | Implemented |
-| Worker registry database table | Implemented |
-| Job-to-worker assignment columns | Implemented |
-| Worker registration API | Planned |
-| Worker heartbeat API | Planned |
-| Worker capability matching | Planned |
+| Worker registry and job-to-worker columns | Implemented |
+| Worker registration, heartbeat, claim, complete, fail API | Implemented |
+| Worker bearer-token authentication | Implemented (single shared token) |
+| Python pull worker client | Implemented, verified on a laptop with the `fake` trainer |
+| Worker loss detection (reaper) | Implemented, verified |
+| Metrics ingestion from workers (idempotent) | Implemented, verified |
+| `GET /jobs/{id}/metrics` with incremental cursor | Implemented, verified |
+| Worker listing and inspection API | Planned |
+| Worker capability matching and worker classes (CPU / GPU Hi / GPU Lo / Android) | Planned |
 | Resource-aware scheduling | Planned |
-| Android Prometheus exporter | Implemented |
-| Android Grafana integration | Implemented |
-| Android automatic exporter startup | Implemented |
+| Worker container image and GPU worker on server 2 | Planned (next) |
+| Real trainer (`mnist_mlp`) on pull workers | Planned |
+| Live metric WebSocket | Planned |
+| Android Prometheus exporter and Grafana integration | Implemented |
 | Android local NumPy MNIST training | Verified |
-| Android scheduler integration | Planned |
-| Native worker agent | Planned |
-| Distributed job execution across heterogeneous workers | Planned |
+| Android pull-worker integration | Planned |
+| Go worker agent | Planned |
 
-## 12. Development Roadmap
+## 14. Known Limitations
+
+- **One shared queue, no routing.** The Kubernetes dispatcher and pull workers claim from the same `QUEUED` pool. Run one path at a time (`ENABLE_K8S_CONTROLLER=0` for pull workers) until jobs can state which kind of worker they need.
+- **Trainer mismatch.** The Kubernetes path runs `gpu_demo`; pull workers only have the `fake` trainer.
+- **Capabilities are hardcoded in the client.** The worker currently registers a fixed GPU description instead of detecting its hardware.
+- **Single shared token.** There is no per-worker credential or revocation yet.
+- **No retry on completion.** If `complete` or `fail` cannot reach the API, the job stays `RUNNING` until the reaper fails it. A worker whose job was already reaped receives a conflict response when it reports.
+- **Metric flushing is synchronous.** It happens on the thread reading trainer output; a hung API can stall training output. A background sender is the planned fix.
+- **Non-finite values.** A `NaN` loss cannot be carried in JSON and its batch would be rejected.
+- **No logs or artifacts yet.** Only metrics and final status are reported.
+
+## 15. Development Roadmap
 
 ### Phase 1 — Job Lifecycle and Concurrency
-
-- Remove global single-job execution restriction.
-- Support concurrent job claiming.
-- Validate concurrent dispatcher behavior.
-- Improve Kubernetes submission recovery.
-- Implement idempotent workload submission.
-- Improve stale job detection.
-- Implement retry management.
-- Improve worker failure handling.
-- Implement job cancellation.
+- [x] Remove global single-job execution restriction.
+- [x] Support concurrent job claiming.
+- [ ] Validate concurrent dispatcher behavior under load.
+- [ ] Improve Kubernetes submission recovery.
+- [ ] Implement idempotent workload submission.
+- [x] Detect stale pull jobs (worker reaper).
+- [ ] Implement retry management.
+- [ ] Implement job cancellation for pull workers.
 
 ### Phase 2 — Worker Registry and Communication
+- [x] Worker registration API.
+- [x] Worker heartbeat.
+- [x] Worker authentication (shared token).
+- [x] Capability reporting (stored, not yet used for scheduling).
+- [x] Worker availability tracking via heartbeat.
+- [ ] Worker listing and inspection endpoints.
+- [ ] Per-worker credentials.
 
-- Implement worker registration API.
-- Implement worker heartbeat.
-- Implement worker listing and inspection.
-- Add worker authentication.
-- Implement capability reporting.
-- Add worker availability tracking.
-- Build the common worker communication protocol.
+### Phase 3 — Pull Worker Client and Native Agent
+- [x] Python pull client: register, heartbeat, claim, execute, report.
+- [x] Progress reporting via metrics.
+- [ ] Package the client as a GPU-enabled container image.
+- [ ] Hardware detection for capabilities.
+- [ ] Result and artifact uploading.
+- [ ] Go agent for constrained devices (optional).
 
-### Phase 3 — Native Worker Agent
+### Phase 4 — Worker Classes and Scheduling
+- [ ] Worker classes: `cpu-worker`, `gpu-worker-hi`, `gpu-worker-lo`, `android-worker`.
+- [ ] Per-job requirements (class, minimum tier, VRAM).
+- [ ] Route Kubernetes-bound jobs and pull jobs to the right path.
+- [ ] Per-worker concurrency limits.
+- [ ] CPU and memory admission control.
+- [ ] Priority and queue management.
 
-- Implement the Go-based Mallard worker agent.
-- Implement worker registration.
-- Implement heartbeat reporting.
-- Implement job polling.
-- Implement job execution.
-- Implement progress reporting.
-- Implement result uploading.
-- Add worker-side resource monitoring.
+### Phase 5 — Android Worker Integration
+- [ ] Run the pull client in Termux.
+- [ ] Register `mallard-android-01` with Android capabilities.
+- [ ] Execute NumPy training workloads.
+- [ ] Report training metrics.
+- [ ] Upload model artifacts.
+- [ ] Validate recovery after disconnection.
 
-### Phase 4 — Android Worker Integration
-
-- Connect Termux to Mallard Cloud.
-- Register `mallard-android-01`.
-- Report Android capabilities.
-- Receive compatible jobs.
-- Execute NumPy training workloads.
-- Report training metrics.
-- Upload model artifacts.
-- Validate worker recovery after disconnection.
-
-### Phase 5 — Resource-Aware Scheduling
-
-- Per-job resource requirements.
-- Per-worker concurrency limits.
-- CPU and memory admission control.
-- GPU availability tracking.
-- Workload-to-worker compatibility.
-- Scheduling policies.
-- Priority and queue management.
-- Worker capacity management.
-
-### Phase 6 — Logs and Artifacts
-
-- Job log retrieval.
-- Training output storage.
-- Checkpoint management.
-- Artifact APIs.
-- Execution metrics.
-- Model artifact versioning.
-- MLflow integration for additional worker types.
+### Phase 6 — Logs, Artifacts, and Live View
+- [ ] Job log retrieval.
+- [ ] WebSocket live metric stream.
+- [ ] Checkpoint management and artifact APIs.
+- [ ] Model artifact versioning.
+- [ ] MLflow integration for pull workers.
 
 ### Phase 7 — Observability and Dashboard
-
-- Unified worker dashboard.
-- Worker availability monitoring.
-- Worker resource utilization.
-- Job execution history.
-- Job-to-worker mapping.
-- Centralized logs.
-- GPU and CPU utilization.
-- Platform health monitoring.
+- [ ] Unified worker dashboard.
+- [ ] Worker availability and resource utilization.
+- [ ] Job execution history and job-to-worker mapping.
+- [ ] Centralized logs.
+- [ ] Platform health monitoring.
 
 ### Phase 8 — Platform Expansion
+- [ ] Additional workload types (`mnist_mlp` and beyond).
+- [ ] CPU-only workloads.
+- [ ] Distributed training.
+- [ ] Additional Linux compute nodes and architectures.
+- [ ] General-purpose batch execution.
 
-- Additional workload types.
-- CPU-only workloads.
-- Distributed training.
-- Additional Linux compute nodes.
-- Android and ARM64 workers.
-- Additional architectures.
-- General-purpose batch execution.
-- Further hardware and runtime integrations.
-
-## 13. Long-Term Vision
+## 16. Long-Term Vision
 
 Mallard Cloud aims to evolve from a Kubernetes-based GPU job execution service into a heterogeneous self-hosted compute platform.
 
-The platform will progressively abstract infrastructure differences through a unified control plane and worker protocol.
+The platform progressively abstracts infrastructure differences through a unified control plane and worker protocol.
 
 A worker may be:
 
@@ -648,9 +552,7 @@ A worker may be:
 - An ARM64 Android device running Termux.
 - An embedded device with specialized execution capabilities.
 
-Each worker declares its capabilities and executes only workloads compatible with its environment.
-
-The platform is responsible for coordinating those resources, managing jobs, tracking execution, collecting results, and providing observability.
+Each worker declares its capabilities and executes only workloads compatible with its environment. The platform coordinates those resources, manages jobs, tracks execution, collects results, and provides observability.
 
 The long-term objective is to understand and implement the fundamental systems behind cloud infrastructure:
 
