@@ -1,11 +1,12 @@
 import logging
 
-from app.jobs import repository
 from app.kubernetes.dispatcher import dispatch_once
-from app.kubernetes.jobs import create_gpu_job
 from app.kubernetes.reconciler import reconcile_once
 
 logger = logging.getLogger(__name__)
+
+MAX_DISPATCH_PER_TICK = 10
+
 
 def run_job_controller_loop(
     stop_event,
@@ -17,12 +18,14 @@ def run_job_controller_loop(
     while not stop_event.is_set():
         try:
             with connection_pool.connection() as conn:
-                dispatch_once(conn)
+                for _ in range(MAX_DISPATCH_PER_TICK):
+                    if not dispatch_once(conn):
+                        break
                 reconcile_once(conn)
 
         except Exception:
-            logger.exception("Job controller interation failed")
+            logger.exception("Job controller iteration failed")
 
         stop_event.wait(interval)
 
-    logger.info("Mallard job controller has stopped")
+    logger.info("Mallard job controller stopped")

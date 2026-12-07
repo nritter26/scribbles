@@ -1,37 +1,125 @@
+import logging
+import os
+from datetime import datetime, timezone
+
 from kubernetes.client.rest import ApiException
 
 from app.jobs import repository
 from app.kubernetes.client import get_batch_api
-from app.kubernetes.jobs import NAMESPACE
-
-import logging
+from app.kubernetes.jobs import (
+    NAMESPACE,
+    create_gpu_job,
+    delete_gpu_job,
+    k8s_job_name,
+)
 
 logger = logging.getLogger(__name__)
 
+SUBMIT_GRACE_S = 60
+# How long a Job may sit without a ready pod (no GPU, image pull, unschedulable).
+START_TIMEOUT_S = int(os.getenv("JOB_START_TIMEOUT_S", str(15 * 60)))
+
+
+def _age_s(db_job) -> float:
+    # requires updated_at to be timestamptz (timezone-aware)
+    return (datetime.now(timezone.utc) - db_job["updated_at"]).total_seconds()
+
+
+def _handle_missing(conn, db_job):
+    """No Kubernetes Job exists for this DB job's current attempt."""
+    job_id = db_job["job_id"]
+
+    if db_job["job_status"] == "RUNNING":
+        updated = repository.requeue_or_fail_job(
+            conn, job_id, "kubernetes job disappeared"
+        )
+    else:  # SUBMITTING
+        if _age_s(db_job) < SUBMIT_GRACE_S:
+            return  # dispatcher is probably mid-submit
+        try:
+            create_gpu_job(job_id, db_job["config"], db_job["attempt"])
+            logger.warning("Re-submitted stuck job %s", job_id)
+            return
+        except ValueError as exc:
+            updated = repository.mark_job_failed(conn, job_id, str(exc))
+        except Exception:
+            logger.exception("Re-submit of job %s failed", job_id)
+            return
+
+    if updated:
+        conn.commit()
+
+
 def get_job_state(k8s_job):
+    """Map a k8s Job status to (state, error). state None = not started yet."""
     status = k8s_job.status
 
-    conditions = status.conditions or []
-
-    for condition in conditions:
+    for condition in status.conditions or []:
         if condition.status != "True":
             continue
-
         if condition.type == "Complete":
             return "SUCCEEDED", None
-
         if condition.type == "Failed":
             error = condition.message or condition.reason or "Kubernetes Job failed"
             return "FAILED", error
 
-    if status.active and status.active > 0:
+    # `ready` counts pods that are actually running. `active` also counts
+    # Pending pods, so it's only a fallback for clusters without `ready`.
+    ready = getattr(status, "ready", None)
+    if ready is not None:
+        if ready > 0:
+            return "RUNNING", None
+    elif status.active and status.active > 0:
         return "RUNNING", None
 
     return None, None
 
 
+def _handle_not_started(conn, db_job):
+    """Job exists but has no running pod yet. Give up if it takes too long."""
+    if db_job["job_status"] != "SUBMITTING" or _age_s(db_job) < START_TIMEOUT_S:
+        return
+
+    job_id = db_job["job_id"]
+    logger.warning("Job %s did not start within %ss", job_id, START_TIMEOUT_S)
+    delete_gpu_job(job_id, db_job["attempt"])
+    updated = repository.requeue_or_fail_job(
+        conn, job_id, f"did not start within {START_TIMEOUT_S}s"
+    )
+    if updated:
+        conn.commit()
+
+
+def _reconcile_job(conn, batch_api, db_job):
+    job_id = db_job["job_id"]
+    job_name = k8s_job_name(job_id, db_job["attempt"])
+
+    try:
+        k8s_job = batch_api.read_namespaced_job(name=job_name, namespace=NAMESPACE)
+    except ApiException as exc:
+        if exc.status != 404:
+            logger.error("Reading k8s job %s failed: %s", job_name, exc.status)
+            return
+        _handle_missing(conn, db_job)
+        return
+
+    state, error = get_job_state(k8s_job)
+
+    if state == "RUNNING":
+        updated = repository.mark_job_running(conn, job_id)
+    elif state == "SUCCEEDED":
+        updated = repository.mark_job_succeeded(conn, job_id)
+    elif state == "FAILED":
+        updated = repository.mark_job_failed(conn, job_id, error)
+    else:
+        _handle_not_started(conn, db_job)
+        return
+
+    if updated:
+        conn.commit()
+
+
 def reconcile_once(conn):
-    # fetch database records
     jobs = repository.list_reconcilable_jobs(conn)
 
     # end the SELECT transaction before making Kubernetes API calls
@@ -43,58 +131,9 @@ def reconcile_once(conn):
     batch_api = get_batch_api()
 
     for db_job in jobs:
-        job_id = db_job["job_id"]
-        job_name = f"mallard-job-{job_id}"
-
         try:
-            k8s_job = batch_api.read_namespaced_job(
-                name=job_name,
-                namespace=NAMESPACE,
-            )
-
-        except ApiException as exc:
-            if exc.status == 404:
-                # submission may not have reached Kubernetes yet
-                continue
-
-            raise
-
-        state, error = get_job_state(k8s_job)
-
-        if state == "RUNNING":
-            updated = repository.mark_job_running(conn, job_id)
-
-        elif state == "SUCCEEDED":
-            updated = repository.mark_job_succeeded(conn, job_id)
-
-        elif state == "FAILED":
-            updated = repository.mark_job_failed(
-                conn,
-                job_id,
-                error,
-            )
-
-        else:
-            continue
-
-        if updated:
-            conn.commit()
-
-def run_reconciliation_loop(
-    stop_event,
-    connection_pool,
-    interval: int = 5,
-):
-    logger.info("Job reconciliation loop started")
-
-    while not stop_event.is_set():
-        try:
-            with connection_pool.connection() as conn:
-                reconcile_once(conn)
-
+            _reconcile_job(conn, batch_api, db_job)
         except Exception:
-            logger.exception("Job reconciliation failed")
-
-        stop_event.wait(interval)
-
-    logger.info("Job reconciliation loop stopped")
+            # one bad job must not block the rest of the pass
+            conn.rollback()
+            logger.exception("Reconciling job %s failed", db_job["job_id"])
