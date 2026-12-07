@@ -155,6 +155,20 @@ def mark_job_cancelled(conn, job_id: int):
     ).fetchone()
 
 
+def touch_job_submission(conn, job_id: int):
+    """Refresh the recovery/startup timer for a SUBMITTING job"""
+    return conn.execute(
+        """
+        UPDATE jobs
+        SET updated_at = NOW()
+        WHERE job_id = %s
+          AND job_status = 'SUBMITTING'
+        RETURNING job_id
+        """,
+        (job_id,),
+    ).fetchone()
+
+
 RETRY_BACKOFF_BASE_S = 30
 RETRY_BACKOFF_CAP_S = 600
 

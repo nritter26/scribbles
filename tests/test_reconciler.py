@@ -138,3 +138,98 @@ def test_reconcile_succeeded_job(monkeypatch):
 
     mark_succeeded.assert_called_once_with(conn, 123)
     assert conn.commit.call_count == 2
+
+
+def test_recover_stuck_submitting_job(monkeypatch):
+    conn = MagicMock()
+
+    db_job = {
+        "job_id": 123,
+        "job_status": "SUBMITTING",
+        "attempt": 2,
+        "config": {"type": "gpu_demo"},
+    }
+
+    create = MagicMock()
+    touch = MagicMock(return_value={"job_id": 123})
+
+    monkeypatch.setattr(reconciler, "_age_s", lambda job: 120)
+    monkeypatch.setattr(reconciler, "create_gpu_job", create)
+    monkeypatch.setattr(
+        reconciler.repository,
+        "touch_job_submission",
+        touch,
+    )
+
+    reconciler._handle_missing(conn, db_job)
+
+    create.assert_called_once_with(
+        job_id=123,
+        config=db_job["config"],
+        attempt=2,
+    )
+    touch.assert_called_once_with(conn, 123)
+    conn.commit.assert_called_once()
+
+
+def test_unknown_recovery_preserves_submitting(monkeypatch):
+    conn = MagicMock()
+
+    db_job = {
+        "job_id": 123,
+        "job_status": "SUBMITTING",
+        "attempt": 2,
+        "config": {"type": "gpu_demo"},
+    }
+
+    monkeypatch.setattr(reconciler, "_age_s", lambda job: 120)
+    monkeypatch.setattr(
+        reconciler,
+        "create_gpu_job",
+        MagicMock(
+            side_effect=reconciler.KubernetesSubmissionUnknown(
+                "Outcome unknown"
+            )
+        ),
+    )
+
+    touch = MagicMock(return_value={"job_id": 123})
+    mark_failed = MagicMock()
+
+    monkeypatch.setattr(
+        reconciler.repository,
+        "touch_job_submission",
+        touch,
+    )
+    monkeypatch.setattr(
+        reconciler.repository,
+        "mark_job_failed",
+        mark_failed,
+    )
+
+    reconciler._handle_missing(conn, db_job)
+
+    touch.assert_called_once_with(conn, 123)
+    mark_failed.assert_not_called()
+    conn.commit.assert_called_once()
+
+
+def test_recovery_respects_submission_grace(monkeypatch):
+    conn = MagicMock()
+
+    db_job = {
+        "job_id": 123,
+        "job_status": "SUBMITTING",
+        "attempt": 1,
+        "config": {"type": "gpu_demo"},
+    }
+
+    create = MagicMock()
+
+    monkeypatch.setattr(reconciler, "_age_s", lambda job: 30)
+    monkeypatch.setattr(reconciler, "create_gpu_job", create)
+
+    reconciler._handle_missing(conn, db_job)
+
+    create.assert_not_called()
+    conn.commit.assert_not_called()
