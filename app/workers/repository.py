@@ -1,4 +1,5 @@
 from psycopg.types.json import Jsonb
+from app.jobs import repository as jobs_repo
 
 def upsert_worker(conn, worker_id, platform, architecture, runtime,
                   agent_version, capabilities, metadata):
@@ -40,6 +41,7 @@ def claim_job_for_worker(conn, worker_id: str):
         WITH next_job AS (
             SELECT job_id FROM jobs
             WHERE job_status = 'QUEUED'
+              AND (retry_after IS NULL OR retry_after <= NOW())
             ORDER BY created_at, job_id
             LIMIT 1
             FOR UPDATE SKIP LOCKED
@@ -49,6 +51,8 @@ def claim_job_for_worker(conn, worker_id: str):
             worker_id = %s,
             assigned_at = NOW(),
             started_at = NOW(),
+            attempt = attempt + 1,
+            retry_after = NULL,
             updated_at = NOW()
         FROM next_job
         WHERE jobs.job_id = next_job.job_id
@@ -58,20 +62,27 @@ def claim_job_for_worker(conn, worker_id: str):
     ).fetchone()
 
 
-def fail_jobs_of_lost_workers(conn, stale_seconds: int = 60):
-    return conn.execute(
+def requeue_jobs_of_lost_workers(conn, stale_seconds: int = 60):
+    lost = conn.execute(
         """
-        UPDATE jobs
-        SET job_status = 'FAILED', error = 'worker lost',
-            finished_at = NOW(), updated_at = NOW()
-        FROM workers w
-        WHERE jobs.worker_id = w.worker_id
-          AND jobs.job_status = 'RUNNING'
+        SELECT j.job_id, j.worker_id
+        FROM jobs j
+        JOIN workers w ON w.worker_id = j.worker_id
+        WHERE j.job_status = 'RUNNING'
           AND w.last_seen_at < NOW() - make_interval(secs => %s)
-        RETURNING jobs.*
+        FOR UPDATE OF j SKIP LOCKED
         """,
         (stale_seconds,),
     ).fetchall()
+
+    updated = []
+    for row in lost:
+        job = jobs_repo.requeue_or_fail_job(
+            conn, row["job_id"], f"worker lost: {row['worker_id']}"
+        )
+        if job is not None:
+            updated.append(job)
+    return updated
 
 
 def insert_metrics(conn, job_id: int, points: list[tuple[str, int, float]]):
@@ -84,3 +95,25 @@ def insert_metrics(conn, job_id: int, points: list[tuple[str, int, float]]):
             """,
             [(job_id, key, step, value) for key, step, value in points],
         )
+
+
+def requeue_orphaned_jobs_of_worker(conn, worker_id: str):
+    rows = conn.execute(
+        """
+        SELECT job_id
+        FROM jobs
+        WHERE worker_id = %s
+          AND job_status = 'RUNNING'
+        FOR UPDATE SKIP LOCKED
+        """,
+        (worker_id,),
+    ).fetchall()
+
+    updated = []
+    for row in rows:
+        job = jobs_repo.requeue_or_fail_job(
+            conn, row["job_id"], f"worker restarted: {worker_id}"
+        )
+        if job is not None:
+            updated.append(job)
+    return updated

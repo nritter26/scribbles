@@ -50,6 +50,14 @@ def register(payload: WorkerRegister, conn=Depends(get_conn)):
         payload.capabilities,
         payload.metadata,
     )
+    for job in workers_repo.requeue_orphaned_jobs_of_worker(
+        conn, payload.worker_id
+    ):
+        logger.warning(
+            "job %s: worker %s restarted -> %s (attempt %s/%s)",
+            job["job_id"], payload.worker_id, job["job_status"],
+            job["attempt"], job["max_attempts"],
+        )
     conn.commit()
     return row
 

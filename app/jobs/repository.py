@@ -60,13 +60,16 @@ def claim_job_for_submission(conn):
             SELECT job_id
             FROM jobs
             WHERE job_status = 'QUEUED'
+            AND (retry_after IS NULL OR retry_after <= NOW())
             ORDER BY created_at, job_id
             LIMIT 1
             FOR UPDATE SKIP LOCKED
         )
         UPDATE jobs
         SET job_status = 'SUBMITTING',
-            updated_at = NOW()
+            updated_at = NOW(),
+            attempt = attempt + 1,
+            retry_after = NULL
         FROM next_job
         WHERE jobs.job_id = next_job.job_id
         RETURNING jobs.*
@@ -150,6 +153,52 @@ def mark_job_cancelled(conn, job_id: int):
         """,
         (job_id,),
     ).fetchone()
+
+
+RETRY_BACKOFF_BASE_S = 30
+RETRY_BACKOFF_CAP_S = 600
+
+
+def requeue_or_fail_job(conn, job_id: int, error: str):
+    """Infrastructure failure: back to QUEUED with backoff while attempts
+    remain, otherwise FAILED. Returns the updated row, or None if the job
+    was no longer SUBMITTING/RUNNING."""
+    row = conn.execute(
+        """
+        UPDATE jobs
+        SET job_status = CASE WHEN attempt < max_attempts
+                              THEN 'QUEUED'::job_status
+                              ELSE 'FAILED'::job_status END,
+            error = %(error)s,
+            worker_id = CASE WHEN attempt < max_attempts
+                             THEN NULL ELSE worker_id END,
+            assigned_at = CASE WHEN attempt < max_attempts
+                               THEN NULL ELSE assigned_at END,
+            started_at = CASE WHEN attempt < max_attempts
+                              THEN NULL ELSE started_at END,
+            finished_at = CASE WHEN attempt < max_attempts
+                               THEN NULL ELSE NOW() END,
+            retry_after = CASE WHEN attempt < max_attempts
+                THEN NOW() + make_interval(
+                    secs => LEAST(%(base)s::int * power(2, attempt - 1),
+                                  %(cap)s::int))
+                ELSE NULL END,
+            updated_at = NOW()
+        WHERE job_id = %(job_id)s
+          AND job_status IN ('SUBMITTING', 'RUNNING')
+        RETURNING *
+        """,
+        {
+            "job_id": job_id,
+            "error": error,
+            "base": RETRY_BACKOFF_BASE_S,
+            "cap": RETRY_BACKOFF_CAP_S,
+        },
+    ).fetchone()
+
+    if row is not None and row["job_status"] == "QUEUED":
+        conn.execute("DELETE FROM metrics WHERE job_id = %s", (job_id,))
+    return row
 
 
 def list_reconcilable_jobs(conn):
