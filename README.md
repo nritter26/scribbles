@@ -21,11 +21,13 @@ The control plane manages jobs, workers, assignments, execution state, and metri
 There are currently two execution paths:
 
 - **Kubernetes push execution** — The control plane dispatches jobs to Kubernetes, where containers execute on cluster nodes.
-- **HTTP pull execution** — Independent workers connect to the API, claim available jobs, execute them locally, and report their results.
+- **HTTP pull execution** — Independent workers connect to the API, claim compatible jobs, execute them locally, and report their results.
 
 Both paths use a shared PostgreSQL-backed job queue.
 
-This means a worker does not need Kubernetes, Docker, or even Linux to participate in the platform.
+Workers do not need Kubernetes, Docker, or even Linux to participate in the platform.
+
+Mallard Cloud also supports an initial capability-aware scheduling system. Workers advertise their supported workload types, execution accelerators, memory, platform, and architecture. The scheduler uses this information to determine whether a worker is eligible to claim a job.
 
 ## Architecture
 
@@ -37,6 +39,7 @@ This means a worker does not need Kubernetes, Docker, or even Linux to participa
                     │                         │
                     │  Job Management         │
                     │  Worker Registry        │
+                    │  Capability Matching    │
                     │  Authentication         │
                     │  Metrics API            │
                     └────────────┬────────────┘
@@ -46,8 +49,8 @@ This means a worker does not need Kubernetes, Docker, or even Linux to participa
                     │                         │
                     │  Jobs                   │
                     │  Workers                │
+                    │  Capabilities           │
                     │  Metrics                │
-                    │  Assignments            │
                     └────────────┬────────────┘
                                  │
                  ┌───────────────┴────────────────┐
@@ -56,14 +59,17 @@ This means a worker does not need Kubernetes, Docker, or even Linux to participa
         │  Kubernetes     │              │  Pull Workers   │
         │  Dispatcher     │              │                 │
         │  & Reconciler   │              │  HTTP Polling    │
-        └────────┬────────┘              └────────┬────────┘
-                 │                                │
-        ┌────────▼────────┐              ┌────────▼────────┐
-        │ Kubernetes Job  │              │ Local Execution │
-        │                 │              │                 │
-        │ GPU / CPU       │              │ CPU / GPU       │
-        │ Containers      │              │ Edge Devices    │
-        └─────────────────┘              └─────────────────┘
+        └────────┬────────┘              │  Heartbeats      │
+                 │                       │  Capability      │
+        ┌────────▼────────┐              │  Matching        │
+        │ Kubernetes Job  │              └────────┬────────┘
+        │                 │                       │
+        │ GPU / CPU       │              ┌────────▼────────┐
+        │ Containers      │              │ Local Execution │
+        └─────────────────┘              │                 │
+                                         │ CPU / GPU       │
+                                         │ Edge Devices    │
+                                         └─────────────────┘
 ```
 
 ### Technology stack
@@ -100,15 +106,48 @@ Pull workers independently connect to the Mallard Cloud API.
 A worker:
 
 1. Registers itself with the platform.
-2. Sends periodic heartbeats.
-3. Requests an available job.
-4. Executes the workload locally.
-5. Streams metrics to the API.
-6. Reports completion or failure.
+2. Advertises its hardware and execution capabilities.
+3. Sends periodic heartbeats.
+4. Requests a compatible available job.
+5. Executes the workload locally.
+6. Streams metrics to the API.
+7. Reports completion or failure.
 
 Workers do not require inbound network connectivity. They only need to reach the API.
 
 This makes the protocol suitable for heterogeneous and edge devices.
+
+### Capability-Aware Scheduling
+
+Workers advertise their capabilities during registration.
+
+The scheduler uses this information to determine whether a worker can execute a particular job.
+
+The initial capability model includes:
+
+| Capability | Description |
+|---|---|
+| `job_types` | Workload types supported by the worker |
+| `accelerators` | Supported execution accelerators, such as CPU or CUDA |
+| `memory_mb` | Available system memory reported by the worker |
+| `platform` | Operating system |
+| `architecture` | CPU architecture |
+| GPU inventory | GPU model and VRAM information |
+
+Jobs can specify execution requirements, including:
+
+- Required accelerator.
+- Supported platforms.
+- Supported architectures.
+- Minimum system memory.
+
+A worker can only claim a job when its advertised capabilities satisfy the job requirements.
+
+For example, a CPU-only worker cannot claim a CUDA-required job, even if it has an NVIDIA GPU physically installed.
+
+Hardware inventory and executable capabilities are deliberately separate. A GPU is not considered available for workload execution until the worker advertises a compatible execution backend.
+
+The current implementation supports initial capability matching. More advanced resource allocation, including GPU VRAM, per-worker concurrency, and resource admission control, remains future work.
 
 ## Job Lifecycle
 
@@ -119,7 +158,7 @@ QUEUED
    │
    ├── Kubernetes Dispatcher
    │
-   └── Pull Worker
+   └── Compatible Pull Worker
           │
           ▼
        RUNNING
@@ -153,6 +192,8 @@ The platform includes several mechanisms to handle failures:
 
 - Atomic job claiming using PostgreSQL `FOR UPDATE SKIP LOCKED`.
 - Concurrent job execution.
+- Execution-target filtering.
+- Capability-aware worker selection.
 - Idempotent Kubernetes job submission and recovery.
 - Worker heartbeat monitoring.
 - Automatic recovery of jobs assigned to disconnected workers.
@@ -170,23 +211,41 @@ delay = min(30 * 2^(attempt - 1), 600)
 
 Both infrastructure failures and worker-reported workload failures follow the retry policy. Cancellation is terminal and does not trigger a retry.
 
+Jobs that have no currently compatible worker remain queued until an eligible worker becomes available or the job is otherwise handled.
+
 ## Worker Protocol
 
 Workers communicate with the API through authenticated HTTP endpoints.
 
 | Method | Endpoint | Purpose |
 |---|---|---|
-| POST | `/workers/register` | Register a worker |
+| POST | `/workers/register` | Register a worker and advertise capabilities |
 | POST | `/workers/{worker_id}/heartbeat` | Send heartbeat |
-| POST | `/workers/{worker_id}/claim` | Claim an available job |
+| POST | `/workers/{worker_id}/claim` | Claim a compatible available job |
 | GET | `/workers/{worker_id}/jobs/{job_id}/status` | Check job status |
 | POST | `/workers/{worker_id}/jobs/{job_id}/metrics` | Submit metrics |
 | POST | `/workers/{worker_id}/jobs/{job_id}/complete` | Report success |
 | POST | `/workers/{worker_id}/jobs/{job_id}/fail` | Report failure |
+| GET | `/workers` | List registered workers |
+| GET | `/workers/{worker_id}` | Inspect a worker |
+| GET | `/workers/{worker_id}/jobs` | List a worker's jobs |
 
 Worker authentication currently uses a shared bearer token configured through `WORKER_TOKEN`.
 
-Workers can report hardware capabilities and metadata during registration. Capability-aware scheduling and individual worker credentials are planned.
+Registration stores worker information, including:
+
+- Worker ID.
+- Platform and architecture.
+- Runtime and agent version.
+- Supported job types.
+- Execution accelerators.
+- Available system memory.
+- Hardware inventory.
+- Additional metadata.
+
+The worker registry tracks online and offline status using worker heartbeats.
+
+Individual worker credentials and credential revocation are planned.
 
 ## Workloads
 
@@ -199,6 +258,8 @@ Mallard Cloud is being developed with machine learning workloads as its first ma
 | `fake` | Synthetic workload for testing the worker protocol and metrics | Implemented |
 | `gpu_demo` | PyTorch GPU demonstration workload | Implemented |
 | `mnist_mlp` | MNIST multilayer perceptron training | In development |
+
+The current pull-worker implementation supports the `fake` workload. The GPU demonstration currently uses Kubernetes execution.
 
 ### MLP Training — A Core Goal
 
@@ -223,7 +284,7 @@ The planned workload will support:
 
 The objective is to submit one training job through Mallard Cloud and let the platform route it to a suitable worker.
 
-**Cross-hardware MLP scheduling is not yet implemented.**
+**Cross-hardware MLP scheduling and execution are not yet implemented.**
 
 ## Current Infrastructure
 
@@ -235,8 +296,8 @@ The current compute environment includes:
 |---|---|---|
 | `mallardhub` | Intel i7 + GTX 1060 3GB | Control plane, infrastructure, GPU training |
 | `mallard-server2` | Intel i3 Gen 10 + GTX 1650 4GB | GPU training |
-| `mallard-server3` | Intel i7 + GTX 750 Ti 3GB | GPU training |
-| Additional mini PCs | CPU-based systems | CPU workers |
+| `mallard-server3` | Intel i7 + GTX 750 Ti 2GB | GPU training |
+| `mallard-mpc1` | CPU-based systems | CPU workers |
 | `mallard-android-01` | Huawei Mate 20 Pro | Android edge worker |
 
 The Android device runs Python through Termux without root access or container support.
@@ -297,7 +358,7 @@ scribs/
 │
 ├── worker/
 │   ├── main.py
-│   ├── client.py
+│   ├── __init__.py
 │   ├── runner.py
 │   └── trainers/
 │
@@ -341,6 +402,7 @@ Run the migrations:
 ### Start the API
 
 ```bash
+WORKER_TOKEN=your-worker-token \
 uv run uvicorn app.main:app --port 8000
 ```
 
@@ -353,6 +415,13 @@ API_URL=http://localhost:8000 \
 WORKER_TOKEN=your-worker-token \
 WORKER_ID=laptop-test \
 uv run python -m worker.main
+```
+
+### Inspect Registered Workers
+
+```bash
+curl http://localhost:8000/workers \
+  -H "Authorization: Bearer your-worker-token"
 ```
 
 ### Submit a Test Job
@@ -371,37 +440,37 @@ curl -X POST http://localhost:8000/jobs \
   }'
 ```
 
-The worker should claim the job, execute it, stream metrics, and report its final status.
+The worker should claim the compatible job, execute it, stream metrics, and report its final status.
 
 ## Development Roadmap
 
-Mallard Cloud is actively evolving. The roadmap separates completed infrastructure from planned platform capabilities.
+Mallard Cloud is actively evolving. The roadmap separates implemented infrastructure from planned platform capabilities.
 
 | Phase | Area | Status |
 |---|---|---|
 | 1 | Job lifecycle, concurrency, retries and cancellation | Complete |
-| 2 | Worker registry and communication | Partially complete |
-| 3 | Pull worker client and native agent | Partially complete |
-| 4 | Worker classes and capability-aware scheduling | Planned |
+| 2 | Worker registry and communication | Complete |
+| 3 | Python pull worker and worker protocol | Complete |
+| 4 | Initial capability-aware scheduling | Implemented |
 | 5 | Android worker integration | In progress |
 | 6 | Logs, artifacts and live job views | Planned |
 | 7 | Unified worker observability | In progress |
-| 8 | MLP training and platform expansion | In progress |
+| 8 | MLP training and cross-hardware execution | In progress |
 
 ### Upcoming milestones
 
-- Worker listing and inspection APIs.
 - Per-worker authentication credentials.
-- Hardware capability detection.
-- CPU, memory, GPU and VRAM-aware scheduling.
-- Worker classes and job requirements.
+- More comprehensive hardware capability detection.
+- GPU VRAM-aware scheduling.
 - Per-worker concurrency and resource admission control.
+- Worker classes and scheduling policies.
 - Android pull-worker integration.
 - NumPy CPU and PyTorch GPU MLP training.
 - Model artifacts and checkpoint uploads.
 - Centralized logs and live execution views.
 - Native Go worker agent.
 - Support for additional architectures and execution environments.
+- Add additional android device as experimental android cluster.
 
 ## Design Principles
 
@@ -426,9 +495,21 @@ Scheduling, coordination, metrics, and resource management are important parts o
 
 Mallard Cloud is a working prototype under active development.
 
-The job lifecycle, Kubernetes execution path, pull-worker protocol, worker heartbeats, retry handling, cancellation, and metric ingestion are implemented.
+The platform currently includes:
 
-The next major step is turning the worker registry into a capability-aware scheduling system and integrating real MLP training across GPU and CPU workers.
+- PostgreSQL-backed job management and lifecycle transitions.
+- Kubernetes push execution and reconciliation.
+- HTTP pull-worker registration and execution.
+- Worker heartbeats and availability tracking.
+- Capability-aware worker scheduling.
+- Job retries and recovery.
+- Worker ownership validation and cancellation.
+- Idempotent metric ingestion and metrics APIs.
+- Prometheus and Grafana-based infrastructure monitoring.
+
+The initial capability-aware scheduler can match jobs against worker workload types, accelerators, platform, architecture, and minimum memory requirements.
+
+The next major step is expanding resource-aware scheduling and integrating real MLP training across GPU and CPU workers.
 
 This is a long-term engineering project focused on understanding and building the foundations of a private heterogeneous compute platform.
 

@@ -39,13 +39,63 @@ def claim_job_for_worker(conn, worker_id: str):
     return conn.execute(
         """
         WITH next_job AS (
-            SELECT job_id FROM jobs
-            WHERE job_status = 'QUEUED'
-              AND execution_target = 'worker'
-              AND (retry_after IS NULL OR retry_after <= NOW())
-            ORDER BY created_at, job_id
+            SELECT j.job_id
+            FROM jobs j
+            JOIN workers w ON w.worker_id = %s
+            WHERE j.job_status = 'QUEUED'
+              AND j.execution_target = 'worker'
+              AND (j.retry_after IS NULL OR j.retry_after <= NOW())
+
+              -- Worker must be online
+              AND w.last_seen_at >= NOW() - INTERVAL '60 seconds'
+
+              -- Worker must support this workload type
+              AND (
+                  COALESCE(w.capabilities->'job_types', '[]'::jsonb)
+                  ? (j.config->>'type')
+              )
+
+              -- CPU is the baseline; CUDA must be explicitly advertised
+              AND (
+                  COALESCE(j.requirements->>'accelerator', 'cpu') = 'cpu'
+                  OR (
+                      j.requirements->>'accelerator' = 'cuda'
+                      AND COALESCE(
+                          w.capabilities->'accelerators',
+                          '[]'::jsonb
+                      ) ? 'cuda'
+                  )
+              )
+
+              -- Platform restriction, if specified
+              AND (
+                  j.requirements->'platforms' IS NULL
+                  OR j.requirements->'platforms' = 'null'::jsonb
+                  OR j.requirements->'platforms' ? w.platform
+              )
+
+              -- Architecture restriction, if specified
+              AND (
+                  j.requirements->'architectures' IS NULL
+                  OR j.requirements->'architectures' = 'null'::jsonb
+                  OR j.requirements->'architectures' ? w.architecture
+              )
+
+              -- Minimum system memory requirement
+              AND (
+                  CASE
+                      WHEN w.capabilities->>'memory_mb' ~ '^[0-9]+$'
+                      THEN (w.capabilities->>'memory_mb')::BIGINT
+                      ELSE 0
+                  END
+              ) >= COALESCE(
+                  (j.requirements->>'min_memory_mb')::BIGINT,
+                  0
+              )
+
+            ORDER BY j.created_at, j.job_id
             LIMIT 1
-            FOR UPDATE SKIP LOCKED
+            FOR UPDATE OF j SKIP LOCKED
         )
         UPDATE jobs
         SET job_status = 'RUNNING',
@@ -59,7 +109,7 @@ def claim_job_for_worker(conn, worker_id: str):
         WHERE jobs.job_id = next_job.job_id
         RETURNING jobs.*
         """,
-        (worker_id,),
+        (worker_id, worker_id),
     ).fetchone()
 
 

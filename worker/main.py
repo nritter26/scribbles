@@ -10,6 +10,15 @@ POLL_S, HEARTBEAT_S = 5, 15
 log = logging.getLogger("worker")
 
 
+def get_memory_mb() -> int:
+    try:
+        page_size = os.sysconf("SC_PAGE_SIZE")
+        total_pages = os.sysconf("SC_PHYS_PAGES")
+        return (page_size * total_pages) // (1024 * 1024)
+    except (ValueError, OSError, AttributeError):
+        return 0
+
+
 def heartbeat_loop():
     with httpx.Client(base_url=API_URL, headers=HEADERS, timeout=10) as c:
         while True:
@@ -94,12 +103,20 @@ def main():
         c.post("/workers/register", json={
             "worker_id": WORKER_ID,
             "platform": platform.system().lower(),
-            "architecture": platform.machine(),
-            "runtime": "docker",
+            "architecture": platform.machine().lower(),
+            "runtime": "python-subprocess",
             "agent_version": "0.1",
-            "capabilities": {"gpu": {"name": "GTX 1650 SUPER", "vram_mb": 4096}},
+            "capabilities": {
+                "job_types": ["fake"],
+                "accelerators": ["cpu"],
+                "memory_mb": get_memory_mb(),
+                "gpu": {
+                    "name": "GTX 1650 SUPER",
+                    "vram_mb": 4096,
+                },
+            },
             "metadata": {},
-        }).raise_for_status()
+}).raise_for_status()
 
         threading.Thread(target=heartbeat_loop, daemon=True).start()
 
