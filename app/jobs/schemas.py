@@ -82,15 +82,6 @@ class JobResponse(BaseModel):
     requirements: dict = Field(default_factory=dict)
 
 
-class JobRequirements(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    platforms: list[str] | None = None
-    architectures: list[str] | None = None
-    accelerator: Literal["cpu", "cuda"] | None = None
-    min_memory_mb: int = Field(default=0, ge=0)
-
-
 class MetricResponse(BaseModel):
     metric_id: int
     key: str
