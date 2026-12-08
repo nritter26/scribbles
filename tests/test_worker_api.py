@@ -303,3 +303,79 @@ def test_worker_concurrency_rejects_invalid_limit(limit):
             runtime="python",
             max_concurrent_jobs=limit,
         )
+
+
+# ---------------------------------------------------------------------------
+# Worker Heartbeat ram and vram
+# ---------------------------------------------------------------------------
+
+def test_heartbeat_updates_ram_and_vram(
+    client, auth_headers, conn, monkeypatch
+):
+    calls = {}
+
+    def mock_touch_worker(
+        conn,
+        worker_id,
+        available_memory_mb=None,
+        available_vram_mb=None,
+    ):
+        calls.update({
+            "worker_id": worker_id,
+            "available_memory_mb": available_memory_mb,
+            "available_vram_mb": available_vram_mb,
+        })
+        return {"worker_id": worker_id}
+
+    monkeypatch.setattr(
+        workers_repo,
+        "touch_worker",
+        mock_touch_worker,
+    )
+
+    response = client.post(
+        "/workers/test-worker/heartbeat",
+        headers=auth_headers,
+        json={
+            "available_memory_mb": 4096,
+            "available_vram_mb": 3072,
+        },
+    )
+
+    assert response.status_code == 204
+    assert calls == {
+        "worker_id": "test-worker",
+        "available_memory_mb": 4096,
+        "available_vram_mb": 3072,
+    }
+    conn.commit.assert_called_once()
+
+
+def test_heartbeat_accepts_missing_vram(
+    client, auth_headers, monkeypatch
+):
+    calls = {}
+
+    def mock_touch_worker(
+        conn,
+        worker_id,
+        available_memory_mb=None,
+        available_vram_mb=None,
+    ):
+        calls["available_vram_mb"] = available_vram_mb
+        return {"worker_id": worker_id}
+
+    monkeypatch.setattr(
+        workers_repo,
+        "touch_worker",
+        mock_touch_worker,
+    )
+
+    response = client.post(
+        "/workers/test-worker/heartbeat",
+        headers=auth_headers,
+        json={"available_memory_mb": 4096},
+    )
+
+    assert response.status_code == 204
+    assert calls["available_vram_mb"] is None
