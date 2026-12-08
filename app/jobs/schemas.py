@@ -58,7 +58,7 @@ class JobRequirements(BaseModel):
 
     platforms: list[str] | None = None
     architectures: list[str] | None = None
-    accelerator: Literal["cpu", "cuda"] = "cpu"
+    accelerator: Literal["cpu", "cuda"] | None = None
     min_memory_mb: int = Field(default=0, ge=0)
 
 
@@ -71,7 +71,6 @@ class JobResponse(BaseModel):
     job_id: int
     job_status: JobStatus
     config: dict
-    requirements: dict = Field(default_factory=dict)
     error: str | None = None
     mlflow_run_id: str | None = None
     created_at: datetime
@@ -80,11 +79,6 @@ class JobResponse(BaseModel):
     finished_at: datetime | None = None
     execution_target: ExecutionTarget = ExecutionTarget.WORKER
     requirements: dict = Field(default_factory=dict)
-
-
-class ExecutionTarget(StrEnum):
-    WORKER = "worker"
-    KUBERNETES = "kubernetes"
 
 
 class JobRequirements(BaseModel):

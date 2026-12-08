@@ -304,6 +304,7 @@ def upsert_worker(
             runtime,
             agent_version,
             max_concurrent_jobs,
+            available_memory_mb,
             Jsonb(capabilities),
             Jsonb(metadata),
         ),

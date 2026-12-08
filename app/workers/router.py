@@ -16,7 +16,6 @@ from app.database import get_conn
 from app.jobs import repository as jobs_repo
 from app.jobs.schemas import JobResponse
 from app.workers import repository as workers_repo
-from app.workers import
 from app.workers.schemas import (
     JobFailure,
     MetricBatch,
