@@ -1,3 +1,4 @@
+import subprocess
 import logging
 import os
 import platform
@@ -13,7 +14,8 @@ from concurrent.futures import (
 import httpx
 
 from worker.runner import run_job, JobCancelled, JobOwnershipLost
-
+from dotenv import load_dotenv
+load_dotenv()
 
 API_URL = os.environ["API_URL"]
 WORKER_ID = os.environ.get("WORKER_ID", socket.gethostname())
@@ -77,17 +79,39 @@ def get_capabilities() -> dict:
         "memory_mb": total_memory,
     }
 
-    gpu_name = os.environ.get("WORKER_GPU_NAME")
-    gpu_vram = os.environ.get("WORKER_GPU_VRAM_MB")
+    try:
+        result = subprocess.run(
+            [
+                "nvidia-smi",
+                "--query-gpu=name,memory.total,memory.free",
+                "--format=csv,noheader,nounits",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=3,
+            check=True,
+        )
 
-    if gpu_name and gpu_vram:
-        try:
-            capabilities["gpu"] = {
-                "name": gpu_name,
-                "vram_mb": int(gpu_vram),
-            }
-        except ValueError:
-            log.warning("invalid WORKER_GPU_VRAM_MB")
+        # Use the first NVIDIA GPU.
+        name, total_vram, available_vram = (
+            value.strip()
+            for value in result.stdout.strip().splitlines()[0].split(",", 2)
+        )
+
+        capabilities["gpu"] = {
+            "name": name,
+            "vram_mb": int(total_vram),
+            "available_vram_mb": int(available_vram),
+        }
+
+    except (
+        FileNotFoundError,
+        subprocess.TimeoutExpired,
+        subprocess.CalledProcessError,
+        IndexError,
+        ValueError,
+    ):
+        log.info("NVIDIA GPU not detected; using CPU capabilities")
 
     return capabilities
 
