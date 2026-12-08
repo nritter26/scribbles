@@ -27,7 +27,7 @@ Both paths use a shared PostgreSQL-backed job queue.
 
 Workers do not need Kubernetes, Docker, or even Linux to participate in the platform.
 
-Mallard Cloud also supports an initial capability-aware scheduling system. Workers advertise their supported workload types, execution accelerators, memory, platform, and architecture. The scheduler uses this information to determine whether a worker is eligible to claim a job.
+Mallard Cloud also supports capability-aware scheduling and initial resource admission. Workers advertise supported workload types, execution accelerators, total and available system memory, platform, architecture, and per-worker concurrency limits. The scheduler uses this information to determine whether a worker is eligible to claim a job.
 
 ## Architecture
 
@@ -123,15 +123,17 @@ Workers advertise their capabilities during registration.
 
 The scheduler uses this information to determine whether a worker can execute a particular job.
 
-The initial capability model includes:
+The current worker capability and resource model includes:
 
 | Capability | Description |
 |---|---|
 | `job_types` | Workload types supported by the worker |
 | `accelerators` | Supported execution accelerators, such as CPU or CUDA |
-| `memory_mb` | Available system memory reported by the worker |
+| `memory_mb` | Total system memory reported by the worker |
 | `platform` | Operating system |
 | `architecture` | CPU architecture |
+| `available_memory_mb` | Currently available system memory, refreshed through worker heartbeats |
+| `max_concurrent_jobs` | Maximum number of jobs the worker may execute simultaneously |
 | GPU inventory | GPU model and VRAM information |
 
 Jobs can specify execution requirements, including:
@@ -139,15 +141,15 @@ Jobs can specify execution requirements, including:
 - Required accelerator.
 - Supported platforms.
 - Supported architectures.
-- Minimum system memory.
+- Minimum system memory (`min_memory_mb`).
 
-A worker can only claim a job when its advertised capabilities satisfy the job requirements.
+A worker can only claim a job when its advertised capabilities and current resource availability satisfy the job requirements.
 
 For example, a CPU-only worker cannot claim a CUDA-required job, even if it has an NVIDIA GPU physically installed.
 
 Hardware inventory and executable capabilities are deliberately separate. A GPU is not considered available for workload execution until the worker advertises a compatible execution backend.
 
-The current implementation supports initial capability matching. More advanced resource allocation, including GPU VRAM, per-worker concurrency, and resource admission control, remains future work.
+The current implementation supports capability matching, configurable per-worker concurrency, and RAM-aware admission. RAM admission checks total system memory and recently reported available memory. It also accounts for memory reservations from jobs claimed since the latest resource report, preventing concurrent claims from repeatedly consuming the same reported free-memory capacity. This is an admission estimate based on declared job requirements, not a hard runtime memory limit. GPU VRAM-aware and CPU-aware admission remain future work.
 
 ## Job Lifecycle
 
@@ -191,9 +193,10 @@ Kubernetes jobs use `SUBMITTING` while the controller creates their execution re
 The platform includes several mechanisms to handle failures:
 
 - Atomic job claiming using PostgreSQL `FOR UPDATE SKIP LOCKED`.
-- Concurrent job execution.
+- Concurrent job execution with configurable per-worker limits.
 - Execution-target filtering.
 - Capability-aware worker selection.
+- RAM-aware worker admission and memory reservations.
 - Idempotent Kubernetes job submission and recovery.
 - Worker heartbeat monitoring.
 - Automatic recovery of jobs assigned to disconnected workers.
@@ -239,7 +242,8 @@ Registration stores worker information, including:
 - Runtime and agent version.
 - Supported job types.
 - Execution accelerators.
-- Available system memory.
+- Total system memory and currently available system memory.
+- Per-worker maximum concurrent jobs.
 - Hardware inventory.
 - Additional metadata.
 
@@ -451,7 +455,7 @@ Mallard Cloud is actively evolving. The roadmap separates implemented infrastruc
 | 1 | Job lifecycle, concurrency, retries and cancellation | Complete |
 | 2 | Worker registry and communication | Complete |
 | 3 | Python pull worker and worker protocol | Complete |
-| 4 | Initial capability-aware scheduling | Implemented |
+| 4 | Capability-aware scheduling, per-worker concurrency and RAM admission | Implemented |
 | 5 | Android worker integration | In progress |
 | 6 | Logs, artifacts and live job views | Planned |
 | 7 | Unified worker observability | In progress |
@@ -461,8 +465,8 @@ Mallard Cloud is actively evolving. The roadmap separates implemented infrastruc
 
 - Per-worker authentication credentials.
 - More comprehensive hardware capability detection.
-- GPU VRAM-aware scheduling.
-- Per-worker concurrency and resource admission control.
+- GPU VRAM-aware scheduling and admission.
+- CPU-aware resource admission.
 - Worker classes and scheduling policies.
 - Android pull-worker integration.
 - NumPy CPU and PyTorch GPU MLP training.
@@ -502,14 +506,16 @@ The platform currently includes:
 - HTTP pull-worker registration and execution.
 - Worker heartbeats and availability tracking.
 - Capability-aware worker scheduling.
+- Configurable per-worker concurrency limits.
+- RAM-aware worker admission using available-memory reports and job memory reservations.
 - Job retries and recovery.
 - Worker ownership validation and cancellation.
 - Idempotent metric ingestion and metrics APIs.
 - Prometheus and Grafana-based infrastructure monitoring.
 
-The initial capability-aware scheduler can match jobs against worker workload types, accelerators, platform, architecture, and minimum memory requirements.
+The scheduler can match jobs against worker workload types, accelerators, platform, architecture, and minimum memory requirements. Pull workers support configurable concurrency limits, while RAM-aware admission considers both total memory and recently reported available memory, including reservations for jobs claimed since the latest report.
 
-The next major step is expanding resource-aware scheduling and integrating real MLP training across GPU and CPU workers.
+The next major step is expanding resource-aware scheduling with GPU VRAM and CPU admission, alongside integrating real MLP training across GPU and CPU workers.
 
 This is a long-term engineering project focused on understanding and building the foundations of a private heterogeneous compute platform.
 
