@@ -35,24 +35,48 @@ if not 1 <= MAX_CONCURRENT_JOBS <= 64:
 log = logging.getLogger("worker")
 
 
-def get_memory_mb() -> int:
+def get_memory_info() -> tuple[int, int]:
+    """Return total and available physical memory in MB."""
+
     try:
-        page_size = os.sysconf("SC_PAGE_SIZE")
-        total_pages = os.sysconf("SC_PHYS_PAGES")
-        return (page_size * total_pages) // (1024 * 1024)
-    except (ValueError, OSError, AttributeError):
-        return 0
+        values = {}
+
+        with open("/proc/meminfo") as meminfo:
+            for line in meminfo:
+                key, value = line.split(":", 1)
+
+                if key in ("MemTotal", "MemAvailable"):
+                    values[key] = int(value.strip().split()[0])
+
+        total = values["MemTotal"] // 1024
+        available = values["MemAvailable"] // 1024
+
+        return total, available
+
+    except (OSError, ValueError, KeyError):
+        try:
+            page_size = os.sysconf("SC_PAGE_SIZE")
+            total_pages = os.sysconf("SC_PHYS_PAGES")
+            available_pages = os.sysconf("SC_AVPHYS_PAGES")
+
+            total = (page_size * total_pages) // (1024 * 1024)
+            available = (page_size * available_pages) // (1024 * 1024)
+
+            return total, available
+
+        except (ValueError, OSError, AttributeError):
+            return 0, 0
 
 
 def get_capabilities() -> dict:
+    total_memory, _ = get_memory_info()
+
     capabilities = {
         "job_types": ["fake"],
         "accelerators": ["cpu"],
-        "memory_mb": get_memory_mb(),
+        "memory_mb": total_memory,
     }
 
-    # Optional GPU inventory
-    # Inventory does not mean the worker supports CUDA execution
     gpu_name = os.environ.get("WORKER_GPU_NAME")
     gpu_vram = os.environ.get("WORKER_GPU_VRAM_MB")
 
@@ -63,7 +87,7 @@ def get_capabilities() -> dict:
                 "vram_mb": int(gpu_vram),
             }
         except ValueError:
-            log.warning("invalid WORKER_GPU_VRAM_MB; ignoring GPU inventory")
+            log.warning("invalid WORKER_GPU_VRAM_MB")
 
     return capabilities
 
@@ -76,7 +100,15 @@ def heartbeat_loop():
     ) as client:
         while True:
             try:
-                client.post(f"/workers/{WORKER_ID}/heartbeat")
+                _, available_memory = get_memory_info()
+
+                client.post(
+                    f"/workers/{WORKER_ID}/heartbeat",
+                    json={
+                        "available_memory_mb": available_memory,
+                    },
+                ).raise_for_status()
+
             except httpx.HTTPError:
                 log.warning("heartbeat failed")
 
@@ -253,19 +285,21 @@ def execute_job(client: httpx.Client, job: dict) -> None:
 
 
 def register_worker(client: httpx.Client) -> None:
+    total_memory, available_memory = get_memory_info()
     response = client.post(
-        "/workers/register",
-        json={
-            "worker_id": WORKER_ID,
-            "platform": platform.system().lower(),
-            "architecture": platform.machine().lower(),
-            "runtime": "python-subprocess",
-            "agent_version": "0.2",
-            "max_concurrent_jobs": MAX_CONCURRENT_JOBS,
-            "capabilities": get_capabilities(),
-            "metadata": {},
-        },
-    )
+    "/workers/register",
+    json={
+        "worker_id": WORKER_ID,
+        "platform": platform.system().lower(),
+        "architecture": platform.machine().lower(),
+        "runtime": "python-subprocess",
+        "agent_version": "0.3",
+        "max_concurrent_jobs": MAX_CONCURRENT_JOBS,
+        "available_memory_mb": available_memory,
+        "capabilities": get_capabilities(),
+        "metadata": {},
+    },
+)
 
     response.raise_for_status()
 

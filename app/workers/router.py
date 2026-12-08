@@ -16,6 +16,7 @@ from app.database import get_conn
 from app.jobs import repository as jobs_repo
 from app.jobs.schemas import JobResponse
 from app.workers import repository as workers_repo
+from app.workers import
 from app.workers.schemas import (
     JobFailure,
     MetricBatch,
@@ -23,6 +24,7 @@ from app.workers.schemas import (
     WorkerResponse,
     WorkerListItem,
     WorkerDetailResponse,
+    WorkerHeartbeat
 )
 
 logger = logging.getLogger(__name__)
@@ -61,6 +63,7 @@ def register(payload: WorkerRegister, conn=Depends(get_conn)):
         payload.runtime,
         payload.agent_version,
         payload.max_concurrent_jobs,
+        payload.available_memory_mb,
         payload.capabilities,
         payload.metadata,
 )
@@ -77,9 +80,21 @@ def register(payload: WorkerRegister, conn=Depends(get_conn)):
 
 
 @router.post("/{worker_id}/heartbeat", status_code=status.HTTP_204_NO_CONTENT)
-def heartbeat(worker_id: str, conn=Depends(get_conn)):
-    if workers_repo.touch_worker(conn, worker_id) is None:
-        raise HTTPException(status_code=404, detail="unknown worker, register first")
+def heartbeat(
+    worker_id: str,
+    payload: WorkerHeartbeat,
+    conn=Depends(get_conn),
+):
+    if workers_repo.touch_worker(
+        conn,
+        worker_id,
+        payload.available_memory_mb,
+    ) is None:
+        raise HTTPException(
+            status_code=404,
+            detail="unknown worker, register first",
+        )
+
     conn.commit()
 
 

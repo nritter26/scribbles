@@ -4,6 +4,10 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 
+class WorkerHeartbeat(BaseModel):
+    available_memory_mb: int = Field(ge=0)
+
+
 class WorkerRegister(BaseModel):
     worker_id: str = Field(min_length=1, max_length=100)
     platform: str
@@ -11,6 +15,7 @@ class WorkerRegister(BaseModel):
     runtime: str
     agent_version: str | None = None
     max_concurrent_jobs: int = Field(default=1, ge=1, le=64)
+    available_memory_mb: int = Field(default=0, ge=0)
     capabilities: dict[str, Any] = Field(default_factory=dict)
     metadata: dict[str, Any] = Field(default_factory=dict)
 
@@ -22,6 +27,7 @@ class WorkerResponse(BaseModel):
     runtime: str
     last_seen_at: datetime
     max_concurrent_jobs: int = 1
+    available_memory_mb: int = 0
 
 
 class WorkerListItem(BaseModel):
@@ -31,6 +37,7 @@ class WorkerListItem(BaseModel):
     runtime: str
     agent_version: str | None = None
     max_concurrent_jobs: int = 1
+    available_memory_mb: int = 0
     capabilities: dict[str, Any] = Field(default_factory=dict)
     metadata: dict[str, Any] = Field(default_factory=dict)
     last_seen_at: datetime

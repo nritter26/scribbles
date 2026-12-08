@@ -2,21 +2,37 @@ from psycopg.types.json import Jsonb
 from app.jobs import repository as jobs_repo
 
 
-def touch_worker(conn, worker_id: str):
+def touch_worker(
+    conn,
+    worker_id: str,
+    available_memory_mb: int | None = None,
+):
     return conn.execute(
         """
-        UPDATE workers SET last_seen_at = NOW(), updated_at = NOW()
+        UPDATE workers
+        SET last_seen_at = NOW(),
+            updated_at = NOW(),
+            available_memory_mb = COALESCE(
+                %s, available_memory_mb
+            ),
+            resource_reported_at = CASE
+                WHEN %s IS NOT NULL THEN NOW()
+                ELSE resource_reported_at
+            END
         WHERE worker_id = %s
         RETURNING worker_id
         """,
-        (worker_id,),
+        (
+            available_memory_mb,
+            available_memory_mb,
+            worker_id,
+        ),
     ).fetchone()
 
 
 def claim_job_for_worker(conn, worker_id: str):
     # Lock this worker before checking capacity.
-    # The separate statement ensures a fresh snapshot after waiting
-    # for another claim transaction to finish.
+    # This serializes claims from the same worker.
     worker = conn.execute(
         """
         SELECT max_concurrent_jobs
@@ -52,6 +68,33 @@ def claim_job_for_worker(conn, worker_id: str):
               -- Worker must be online
               AND w.last_seen_at >= NOW() - INTERVAL '60 seconds'
 
+              -- Worker must have reported available memory recently
+              AND w.resource_reported_at >= NOW() - INTERVAL '60 seconds'
+
+              -- Available RAM minus reservations made since
+              -- the latest memory report must cover this job.
+              AND (
+                  w.available_memory_mb
+                  - COALESCE(
+                      (
+                          SELECT SUM(
+                              COALESCE(
+                                  (active.requirements->>'min_memory_mb')::BIGINT,
+                                  0
+                              )
+                          )
+                          FROM jobs active
+                          WHERE active.worker_id = w.worker_id
+                            AND active.job_status = 'RUNNING'
+                            AND active.assigned_at >= w.resource_reported_at
+                      ),
+                      0
+                  )
+              ) >= COALESCE(
+                  (j.requirements->>'min_memory_mb')::BIGINT,
+                  0
+              )
+
               -- Supported workload type
               AND (
                   COALESCE(w.capabilities->'job_types', '[]'::jsonb)
@@ -84,7 +127,7 @@ def claim_job_for_worker(conn, worker_id: str):
                   OR j.requirements->'architectures' ? w.architecture
               )
 
-              -- Minimum system memory
+              -- Minimum total system memory
               AND (
                   CASE
                       WHEN w.capabilities->>'memory_mb' ~ '^[0-9]+$'
@@ -221,28 +264,33 @@ def requeue_orphaned_jobs_of_worker(conn, worker_id: str):
 
 def upsert_worker(
     conn,
-    worker_id,
-    platform,
-    architecture,
-    runtime,
-    agent_version,
-    max_concurrent_jobs,
-    capabilities,
-    metadata,
+    worker_id: str,
+    platform: str,
+    architecture: str,
+    runtime: str,
+    agent_version: str | None,
+    max_concurrent_jobs: int,
+    available_memory_mb: int,
+    capabilities: dict,
+    metadata: dict,
 ):
     return conn.execute(
         """
         INSERT INTO workers (
             worker_id, platform, architecture, runtime,
-            agent_version, max_concurrent_jobs, capabilities, metadata
+            agent_version, max_concurrent_jobs,
+            available_memory_mb, resource_reported_at,
+            capabilities, metadata
         )
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, NOW(), %s, %s)
         ON CONFLICT (worker_id) DO UPDATE
         SET platform = EXCLUDED.platform,
             architecture = EXCLUDED.architecture,
             runtime = EXCLUDED.runtime,
             agent_version = EXCLUDED.agent_version,
             max_concurrent_jobs = EXCLUDED.max_concurrent_jobs,
+            available_memory_mb = EXCLUDED.available_memory_mb,
+            resource_reported_at = NOW(),
             capabilities = EXCLUDED.capabilities,
             metadata = EXCLUDED.metadata,
             last_seen_at = NOW(),
