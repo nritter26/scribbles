@@ -95,6 +95,43 @@ def claim_job_for_worker(conn, worker_id: str):
                   0
               )
 
+              -- Enforce minimum available VRAM, accounting for
+              -- reservations made by jobs assigned since the last report.
+              AND (
+                  COALESCE(
+                      (j.requirements->>'min_vram_mb')::BIGINT,
+                      0
+                  ) = 0
+                  OR (
+                      CASE
+                          WHEN w.capabilities #>> '{gpu,available_vram_mb}'
+                               ~ '^[0-9]+$'
+                          THEN (
+                              w.capabilities #>> '{gpu,available_vram_mb}'
+                          )::BIGINT
+                          ELSE 0
+                      END
+                      - COALESCE(
+                          (
+                              SELECT SUM(
+                                  COALESCE(
+                                      (active.requirements->>'min_vram_mb')::BIGINT,
+                                      0
+                                  )
+                              )
+                              FROM jobs active
+                              WHERE active.worker_id = w.worker_id
+                                AND active.job_status = 'RUNNING'
+                                AND active.assigned_at >= w.resource_reported_at
+                          ),
+                          0
+                      )
+                  ) >= COALESCE(
+                      (j.requirements->>'min_vram_mb')::BIGINT,
+                      0
+                  )
+              )
+
               -- Supported workload type
               AND (
                   COALESCE(w.capabilities->'job_types', '[]'::jsonb)
