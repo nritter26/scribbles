@@ -111,10 +111,11 @@ def register_worker(
     memory_mb=16384,
     available_memory_mb=8192,
     max_concurrent_jobs=4,
+    job_types=None,
 ):
     capabilities = {
         "memory_mb": memory_mb,
-        "job_types": ["mnist_mlp"],
+        "job_types": job_types or ["mnist_mlp"],
     }
 
     if accelerators is not None:
@@ -143,6 +144,15 @@ def create_mnist_job(conn, requirements=None):
     return create_job(
         conn,
         config={"type": "mnist_mlp"},
+        requirements=requirements or {},
+        execution_target="worker",
+    )
+
+
+def create_workload_job(conn, workload_type, requirements=None):
+    return create_job(
+        conn,
+        config={"type": workload_type},
         requirements=requirements or {},
         execution_target="worker",
     )
@@ -281,3 +291,35 @@ def test_worker_claims_oldest_eligible_job(pg_schema):
         assert claimed is not None
         assert claimed["job_id"] == first_job["job_id"]
         assert claimed["job_id"] != second_job["job_id"]
+
+
+def test_worker_rotates_between_eligible_workload_types(pg_schema):
+    with connect_to_schema(pg_schema) as conn:
+        register_worker(
+            conn,
+            "worker-1",
+            job_types=["mnist_mlp", "gpu_demo"],
+        )
+
+        mnist_1 = create_workload_job(conn, "mnist_mlp")
+        mnist_2 = create_workload_job(conn, "mnist_mlp")
+
+        gpu_1 = create_workload_job(conn, "gpu_demo")
+        gpu_2 = create_workload_job(conn, "gpu_demo")
+
+        expected_order = [
+            mnist_1["job_id"],
+            gpu_1["job_id"],
+            mnist_2["job_id"],
+            gpu_2["job_id"],
+        ]
+
+        actual_order = []
+
+        for _ in range(4):
+            claimed = claim_job_for_worker(conn, "worker-1")
+
+            assert claimed is not None
+            actual_order.append(claimed["job_id"])
+
+        assert actual_order == expected_order
