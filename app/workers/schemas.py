@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field
 
 class WorkerHeartbeat(BaseModel):
     available_memory_mb: int = Field(ge=0)
+    available_vram_mb: int | None = Field(default=None, ge=0)
 
 
 class WorkerRegister(BaseModel):
@@ -61,7 +62,3 @@ class MetricPoint(BaseModel):
 class MetricBatch(BaseModel):
     metrics: list[MetricPoint] = Field(min_length=1, max_length=500)
 
-
-class WorkerHeartbeat(BaseModel):
-    available_memory_mb: int = Field(ge=0)
-    available_vram_mb: int | None = Field(default=None, ge=0)
