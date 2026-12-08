@@ -60,6 +60,7 @@ class JobRequirements(BaseModel):
     architectures: list[str] | None = None
     accelerator: Literal["cpu", "cuda"] | None = None
     min_memory_mb: int = Field(default=0, ge=0)
+    min_vram_mb: int = Field(default=0, ge=0)
 
 
 class JobCreate(BaseModel):
