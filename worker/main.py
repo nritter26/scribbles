@@ -116,6 +116,32 @@ def get_capabilities() -> dict:
     return capabilities
 
 
+def get_available_vram_mb() -> int | None:
+    try:
+        result = subprocess.run(
+            [
+                "nvidia-smi",
+                "--query-gpu=memory.free",
+                "--format=csv,noheader,nounits",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=3,
+            check=True,
+        )
+
+        return int(result.stdout.strip().splitlines()[0])
+
+    except (
+        FileNotFoundError,
+        subprocess.TimeoutExpired,
+        subprocess.CalledProcessError,
+        IndexError,
+        ValueError,
+    ):
+        return None
+
+
 def heartbeat_loop():
     with httpx.Client(
         base_url=API_URL,
@@ -130,6 +156,7 @@ def heartbeat_loop():
                     f"/workers/{WORKER_ID}/heartbeat",
                     json={
                         "available_memory_mb": available_memory,
+                        "available_vram_mb": get_available_vram_mb(),
                     },
                 ).raise_for_status()
 

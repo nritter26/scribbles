@@ -6,6 +6,7 @@ def touch_worker(
     conn,
     worker_id: str,
     available_memory_mb: int | None = None,
+    available_vram_mb: int | None = None,
 ):
     return conn.execute(
         """
@@ -15,6 +16,17 @@ def touch_worker(
             available_memory_mb = COALESCE(
                 %s, available_memory_mb
             ),
+            capabilities = CASE
+                WHEN %s IS NOT NULL
+                     AND capabilities ? 'gpu'
+                THEN jsonb_set(
+                    capabilities,
+                    '{gpu,available_vram_mb}',
+                    to_jsonb(%s::INTEGER),
+                    true
+                )
+                ELSE capabilities
+            END,
             resource_reported_at = CASE
                 WHEN %s IS NOT NULL THEN NOW()
                 ELSE resource_reported_at
@@ -24,6 +36,8 @@ def touch_worker(
         """,
         (
             available_memory_mb,
+            available_vram_mb,
+            available_vram_mb,
             available_memory_mb,
             worker_id,
         ),
@@ -31,8 +45,8 @@ def touch_worker(
 
 
 def claim_job_for_worker(conn, worker_id: str):
-    # Lock this worker before checking capacity.
-    # This serializes claims from the same worker.
+    # Lock this worker before checking capacity
+    # This serializes claims from the same worker
     worker = conn.execute(
         """
         SELECT max_concurrent_jobs

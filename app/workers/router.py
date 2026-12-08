@@ -88,6 +88,7 @@ def heartbeat(
         conn,
         worker_id,
         payload.available_memory_mb,
+        payload.available_vram_mb,
     ) is None:
         raise HTTPException(
             status_code=404,
