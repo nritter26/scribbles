@@ -1,5 +1,8 @@
 import numpy as np
-
+try:
+    from .mnist_data import load_mnist
+except ImportError:
+    from mnist_data import load_mnist
 
 class MLP:
     """A small NumPy-only multilayer perceptron"""
@@ -75,52 +78,82 @@ class MLP:
 def train_mlp(
     x_train: np.ndarray,
     y_train: np.ndarray,
+    x_test: np.ndarray | None = None,
+    y_test: np.ndarray | None = None,
     epochs: int = 5,
     batch_size: int = 64,
     learning_rate: float = 1e-3,
     hidden_size: int = 128,
-    seed: int = 42,
+    seed: int | None = None,
 ) -> list[dict[str, float]]:
-    """Train an MLP and return loss/accuracy metrics per epoch"""
-
-    x_train = np.asarray(x_train, dtype=np.float64)
-    y_train = np.asarray(y_train, dtype=np.int64)
-
     if x_train.ndim != 2 or x_train.shape[1] != 784:
-        raise ValueError("x_train must have shape (samples, 784)")
+        raise ValueError("x_train must have shape (N, 784)")
 
-    if y_train.ndim != 1 or len(y_train) != len(x_train):
-        raise ValueError("y_train must contain one label per sample")
+    if y_train.ndim != 1 or len(x_train) != len(y_train):
+        raise ValueError("x_train and y_train must have matching lengths")
 
     if len(x_train) == 0:
-        raise ValueError("training dataset cannot be empty")
+        raise ValueError("Training dataset cannot be empty")
 
-    if np.any((y_train < 0) | (y_train >= 10)):
-        raise ValueError("labels must be between 0 and 9")
+    if np.any(y_train < 0) or np.any(y_train >= 10):
+        raise ValueError("Training labels must be between 0 and 9")
 
-    if epochs < 1 or batch_size < 1 or hidden_size < 1:
-        raise ValueError("epochs, batch_size and hidden_size must be positive")
+    if (x_test is None) != (y_test is None):
+        raise ValueError("x_test and y_test must either both be provided or both be None")
 
-    if not 0 < learning_rate <= 1:
-        raise ValueError("learning_rate must be between 0 and 1")
+    if x_test is not None and y_test is not None:
+        if x_test.ndim != 2 or x_test.shape[1] != 784:
+            raise ValueError("x_test must have shape (N, 784)")
 
-    model = MLP(hidden_size=hidden_size, seed=seed)
+        if y_test.ndim != 1 or len(x_test) != len(y_test):
+            raise ValueError("x_test and y_test must have matching lengths")
+
+        if len(x_test) == 0:
+            raise ValueError("Test dataset cannot be empty")
+
+        if np.any(y_test < 0) or np.any(y_test >= 10):
+            raise ValueError("Test labels must be between 0 and 9")
+
+    if epochs <= 0:
+        raise ValueError("epochs must be greater than 0")
+
+    if batch_size <= 0:
+        raise ValueError("batch_size must be greater than 0")
+
+    if learning_rate <= 0:
+        raise ValueError("learning_rate must be greater than 0")
+
+    if hidden_size <= 0:
+        raise ValueError("hidden_size must be greater than 0")
+
     rng = np.random.default_rng(seed)
-    history = []
+
+    model = MLP(
+        input_size=784,
+        hidden_size=hidden_size,
+        output_size=10,
+        seed=seed,
+    )
+
+    history: list[dict[str, float]] = []
 
     for epoch in range(1, epochs + 1):
+        # Shuffle training samples.
         indices = rng.permutation(len(x_train))
         shuffled_x = x_train[indices]
         shuffled_y = y_train[indices]
 
+        # Train using mini-batches.
         for start in range(0, len(x_train), batch_size):
             end = start + batch_size
+
             model.train_batch(
                 shuffled_x[start:end],
                 shuffled_y[start:end],
                 learning_rate,
             )
 
+        # Evaluate training dataset.
         _, probabilities = model.forward(x_train)
         predictions = np.argmax(probabilities, axis=1)
 
@@ -136,10 +169,78 @@ def train_mlp(
 
         accuracy = np.mean(predictions == y_train)
 
-        history.append({
+        metrics = {
             "epoch": float(epoch),
             "loss": float(loss),
             "accuracy": float(accuracy),
-        })
+        }
+
+        # Evaluate test dataset when provided.
+        if x_test is not None and y_test is not None:
+            _, test_probabilities = model.forward(x_test)
+            test_predictions = np.argmax(test_probabilities, axis=1)
+
+            test_loss = -np.mean(
+                np.log(
+                    np.clip(
+                        test_probabilities[np.arange(len(y_test)), y_test],
+                        1e-12,
+                        1.0,
+                    )
+                )
+            )
+
+            test_accuracy = np.mean(test_predictions == y_test)
+
+            metrics.update({
+                "loss_test": float(test_loss),
+                "accuracy_test": float(test_accuracy),
+            })
+
+        history.append(metrics)
 
     return history
+
+
+def trainer() -> None:
+    import json
+    import sys
+
+    config = json.load(sys.stdin)
+
+    print("Loading MNIST dataset...", file=sys.stderr, flush=True)
+
+    x_train, y_train, x_test, y_test = load_mnist()
+
+    history = train_mlp(
+        x_train=x_train,
+        y_train=y_train,
+        x_test=x_test,
+        y_test=y_test,
+        epochs=config.get("epochs", 5),
+        batch_size=config.get("batch_size", 64),
+        learning_rate=config.get("learning_rate", 1e-3),
+        hidden_size=config.get("hidden_size", 128),
+    )
+
+    for metrics in history:
+        epoch = int(metrics["epoch"])
+
+        for key in (
+            "loss",
+            "accuracy",
+            "loss_test",
+            "accuracy_test",
+        ):
+            print(
+                json.dumps({
+                    "key": key,
+                    "step": epoch,
+                    "value": metrics[key],
+                }),
+                flush=True,
+            )
+
+
+if __name__ == "__main__":
+    trainer()

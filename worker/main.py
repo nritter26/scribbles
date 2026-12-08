@@ -74,7 +74,7 @@ def get_capabilities() -> dict:
     total_memory, _ = get_memory_info()
 
     capabilities = {
-        "job_types": ["fake"],
+        "job_types": ["fake", "mnist_mlp"],
         "accelerators": ["cpu"],
         "memory_mb": total_memory,
     }

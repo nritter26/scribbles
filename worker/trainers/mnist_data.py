@@ -1,4 +1,5 @@
 import gzip
+import sys
 import os
 import struct
 import urllib.request
@@ -36,7 +37,7 @@ def download_file(filename: str, data_dir: Path) -> Path:
 
     temporary = destination.with_suffix(destination.suffix + ".tmp")
 
-    print(f"Downloading {filename}...", flush=True)
+    print(f"Downloading {filename}...", file=sys.stderr, flush=True)
 
     try:
         urllib.request.urlretrieve(BASE_URL + filename, temporary)

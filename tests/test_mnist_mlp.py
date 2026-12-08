@@ -57,3 +57,30 @@ def test_training_reduces_loss():
     assert len(history) == 15
     assert history[-1]["loss"] < history[0]["loss"]
     assert 0 <= history[-1]["accuracy"] <= 1
+
+
+def test_training_returns_test_metrics():
+    x_train, y_train = make_synthetic_dataset()
+
+    history = train_mlp(
+        x_train=x_train,
+        y_train=y_train,
+        x_test=x_train,
+        y_test=y_train,
+        epochs=2,
+        batch_size=16,
+        learning_rate=0.05,
+        hidden_size=32,
+        seed=42,
+    )
+
+    assert len(history) == 2
+
+    for metrics in history:
+        assert "loss_test" in metrics
+        assert "accuracy_test" in metrics
+
+        assert np.isfinite(metrics["loss_test"])
+        assert np.isfinite(metrics["accuracy_test"])
+
+        assert 0.0 <= metrics["accuracy_test"] <= 1.0

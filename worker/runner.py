@@ -9,7 +9,7 @@ from collections.abc import Callable
 
 TRAINERS: dict[str, Path] = {
     "fake": Path(__file__).parent / "trainers" / "fake.py",
-    # "mnist_mlp": ... added later
+    "mnist_mlp": Path(__file__).parent / "trainers" / "mnist_mlp.py",
 }
 
 CANCEL_POLL_S = 1.0
