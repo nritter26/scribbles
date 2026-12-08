@@ -23,6 +23,7 @@ from app.workers.schemas import (
     WorkerResponse,
     WorkerListItem,
     WorkerDetailResponse,
+    WorkerCapacityResponse,
     WorkerHeartbeat
 )
 
@@ -233,3 +234,28 @@ def get_worker_jobs(
     return workers_repo.list_worker_jobs(
         conn, worker_id, limit, offset
     )
+
+
+@router.get(
+    "/{worker_id}/capacity",
+    response_model=WorkerCapacityResponse,
+)
+def get_worker_capacity(
+    worker_id: str,
+    conn=Depends(get_conn),
+):
+    worker = workers_repo.get_worker_capacity(conn, worker_id)
+
+    if worker is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="worker not found",
+        )
+
+    result = dict(worker)
+    result["available_job_slots"] = max(
+        result["max_concurrent_jobs"] - result["running_jobs"],
+        0,
+    )
+
+    return result

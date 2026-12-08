@@ -17,8 +17,8 @@ def touch_worker(
                 %s, available_memory_mb
             ),
             capabilities = CASE
-                WHEN %s IS NOT NULL
-                     AND capabilities ? 'gpu'
+                WHEN %s::INTEGER IS NOT NULL
+                    AND capabilities ? 'gpu'
                 THEN jsonb_set(
                     capabilities,
                     '{gpu,available_vram_mb}',
@@ -27,10 +27,10 @@ def touch_worker(
                 )
                 ELSE capabilities
             END,
-            resource_reported_at = CASE
-                WHEN %s IS NOT NULL THEN NOW()
-                ELSE resource_reported_at
-            END
+        resource_reported_at = CASE
+            WHEN %s::INTEGER IS NOT NULL THEN NOW()
+            ELSE resource_reported_at
+        END
         WHERE worker_id = %s
         RETURNING worker_id
         """,
@@ -330,6 +330,118 @@ def get_worker(conn, worker_id: str):
             END AS status
         FROM workers
         WHERE worker_id = %s
+        """,
+        (worker_id,),
+    ).fetchone()
+
+
+def get_worker_capacity(conn, worker_id: str):
+    return conn.execute(
+        """
+        WITH running AS (
+            SELECT
+                worker_id,
+                COUNT(*) AS running_jobs,
+                COALESCE(
+                    SUM(
+                        CASE
+                            WHEN assigned_at >= (
+                                SELECT resource_reported_at
+                                FROM workers
+                                WHERE workers.worker_id = jobs.worker_id
+                            )
+                            THEN COALESCE(
+                                (requirements->>'min_memory_mb')::BIGINT,
+                                0
+                            )
+                            ELSE 0
+                        END
+                    ),
+                    0
+                ) AS reserved_memory_mb,
+                COALESCE(
+                    SUM(
+                        CASE
+                            WHEN assigned_at >= (
+                                SELECT resource_reported_at
+                                FROM workers
+                                WHERE workers.worker_id = jobs.worker_id
+                            )
+                            THEN COALESCE(
+                                (requirements->>'min_vram_mb')::BIGINT,
+                                0
+                            )
+                            ELSE 0
+                        END
+                    ),
+                    0
+                ) AS reserved_vram_mb
+            FROM jobs
+            WHERE job_status = 'RUNNING'
+            GROUP BY worker_id
+        )
+        SELECT
+            w.worker_id,
+            w.platform,
+            w.architecture,
+            w.runtime,
+
+            w.max_concurrent_jobs,
+            COALESCE(r.running_jobs, 0) AS running_jobs,
+
+            w.capabilities->'job_types' AS supported_job_types,
+            w.capabilities->'accelerators' AS accelerators,
+
+            NULLIF(w.capabilities->>'memory_mb', '')::BIGINT
+                AS total_memory_mb,
+            w.available_memory_mb AS reported_available_memory_mb,
+            COALESCE(r.reserved_memory_mb, 0) AS reserved_memory_mb,
+
+            CASE
+                WHEN w.resource_reported_at IS NULL THEN NULL
+                ELSE GREATEST(
+                    w.available_memory_mb
+                    - COALESCE(r.reserved_memory_mb, 0),
+                    0
+                )
+            END AS schedulable_memory_mb,
+
+            CASE
+                WHEN w.capabilities #>> '{gpu,available_vram_mb}'
+                     ~ '^[0-9]+$'
+                THEN (
+                    w.capabilities #>> '{gpu,available_vram_mb}'
+                )::BIGINT
+                ELSE NULL
+            END AS reported_available_vram_mb,
+
+            COALESCE(r.reserved_vram_mb, 0) AS reserved_vram_mb,
+
+            CASE
+                WHEN w.capabilities #>> '{gpu,available_vram_mb}'
+                     ~ '^[0-9]+$'
+                THEN GREATEST(
+                    (
+                        w.capabilities #>> '{gpu,available_vram_mb}'
+                    )::BIGINT
+                    - COALESCE(r.reserved_vram_mb, 0),
+                    0
+                )
+                ELSE NULL
+            END AS schedulable_vram_mb,
+
+            w.last_seen_at,
+            w.resource_reported_at,
+
+            CASE
+                WHEN w.last_seen_at >= NOW() - INTERVAL '60 seconds'
+                THEN 'ONLINE'
+                ELSE 'OFFLINE'
+            END AS status
+
+        FROM workers w
+        LEFT JOIN running r ON r.worker_id = w.worker_id
+        WHERE w.worker_id = %s
         """,
         (worker_id,),
     ).fetchone()

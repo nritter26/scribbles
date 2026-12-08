@@ -49,6 +49,33 @@ class WorkerDetailResponse(WorkerListItem):
     updated_at: datetime
 
 
+class WorkerCapacityResponse(BaseModel):
+    worker_id: str
+    platform: str
+    architecture: str
+    runtime: str
+
+    status: str
+    last_seen_at: datetime
+    resource_reported_at: datetime | None = None
+
+    running_jobs: int
+    max_concurrent_jobs: int
+    available_job_slots: int
+
+    total_memory_mb: int | None = None
+    reported_available_memory_mb: int
+    reserved_memory_mb: int
+    schedulable_memory_mb: int | None = None
+
+    reported_available_vram_mb: int | None = None
+    reserved_vram_mb: int
+    schedulable_vram_mb: int | None = None
+
+    supported_job_types: list[str] = Field(default_factory=list)
+    accelerators: list[str] = Field(default_factory=list)
+
+
 class JobFailure(BaseModel):
     error: str = Field(max_length=4000)
 
