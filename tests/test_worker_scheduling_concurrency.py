@@ -61,6 +61,7 @@ def pg_schema():
                     available_memory_mb INTEGER NOT NULL DEFAULT 0,
                     resource_reported_at TIMESTAMPTZ,
                     capabilities JSONB NOT NULL DEFAULT '{}'::jsonb,
+                    last_claimed_job_type TEXT,
                     metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
                     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                     last_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),

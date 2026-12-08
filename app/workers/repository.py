@@ -45,7 +45,7 @@ def touch_worker(
 
 
 def claim_job_for_worker(conn, worker_id: str):
-    # Lock this worker before checking capacity
+    # Lock this worker before checking capacity and scheduling state
     # This serializes claims from the same worker
     worker = conn.execute(
         """
@@ -61,17 +61,49 @@ def claim_job_for_worker(conn, worker_id: str):
     if worker is None:
         return None
 
-    return conn.execute(
+    claimed = conn.execute(
         """
         WITH next_job AS (
             SELECT j.job_id
             FROM jobs j
             JOIN workers w ON w.worker_id = %s
+
+            -- Determine the worker's workload rotation position.
+            CROSS JOIN LATERAL (
+                SELECT
+                    COUNT(*) AS type_count,
+                    MAX(position) FILTER (
+                        WHERE job_type = w.last_claimed_job_type
+                    ) AS last_position
+                FROM jsonb_array_elements_text(
+                    COALESCE(
+                        w.capabilities->'job_types',
+                        '[]'::jsonb
+                    )
+                ) WITH ORDINALITY AS supported(job_type, position)
+            ) rotation
+
+            -- Find this job type's position in the worker's capabilities.
+            LEFT JOIN LATERAL (
+                SELECT position
+                FROM jsonb_array_elements_text(
+                    COALESCE(
+                        w.capabilities->'job_types',
+                        '[]'::jsonb
+                    )
+                ) WITH ORDINALITY AS supported(job_type, position)
+                WHERE job_type = j.config->>'type'
+                LIMIT 1
+            ) workload_order ON TRUE
+
             WHERE j.job_status = 'QUEUED'
               AND j.execution_target = 'worker'
-              AND (j.retry_after IS NULL OR j.retry_after <= NOW())
+              AND (
+                  j.retry_after IS NULL
+                  OR j.retry_after <= NOW()
+              )
 
-              -- Enforce worker concurrency limit
+              -- Enforce worker concurrency limit.
               AND (
                   SELECT COUNT(*)
                   FROM jobs active
@@ -79,10 +111,10 @@ def claim_job_for_worker(conn, worker_id: str):
                     AND active.job_status = 'RUNNING'
               ) < w.max_concurrent_jobs
 
-              -- Worker must be online
+              -- Worker must be online.
               AND w.last_seen_at >= NOW() - INTERVAL '60 seconds'
 
-              -- Worker must have reported available memory recently
+              -- Worker must have reported available memory recently.
               AND w.resource_reported_at >= NOW() - INTERVAL '60 seconds'
 
               -- Available RAM minus reservations made since
@@ -146,15 +178,20 @@ def claim_job_for_worker(conn, worker_id: str):
                   )
               )
 
-              -- Supported workload type
+              -- Supported workload type.
               AND (
-                  COALESCE(w.capabilities->'job_types', '[]'::jsonb)
-                  ? (j.config->>'type')
+                  COALESCE(
+                      w.capabilities->'job_types',
+                      '[]'::jsonb
+                  ) ? (j.config->>'type')
               )
 
-              -- Accelerator matching
+              -- Accelerator matching.
               AND (
-                  COALESCE(j.requirements->>'accelerator', 'cpu') = 'cpu'
+                  COALESCE(
+                      j.requirements->>'accelerator',
+                      'cpu'
+                  ) = 'cpu'
                   OR (
                       j.requirements->>'accelerator' = 'cuda'
                       AND COALESCE(
@@ -164,21 +201,21 @@ def claim_job_for_worker(conn, worker_id: str):
                   )
               )
 
-              -- Platform restriction
+              -- Platform restriction.
               AND (
                   j.requirements->'platforms' IS NULL
                   OR j.requirements->'platforms' = 'null'::jsonb
                   OR j.requirements->'platforms' ? w.platform
               )
 
-              -- Architecture restriction
+              -- Architecture restriction.
               AND (
                   j.requirements->'architectures' IS NULL
                   OR j.requirements->'architectures' = 'null'::jsonb
                   OR j.requirements->'architectures' ? w.architecture
               )
 
-              -- Minimum total system memory
+              -- Minimum total system memory.
               AND (
                   CASE
                       WHEN w.capabilities->>'memory_mb' ~ '^[0-9]+$'
@@ -190,7 +227,26 @@ def claim_job_for_worker(conn, worker_id: str):
                   0
               )
 
-            ORDER BY j.created_at, j.job_id
+            -- First claim: preserve global FIFO.
+            -- Subsequent claims: rotate through eligible workload types.
+            ORDER BY
+                CASE
+                    WHEN rotation.last_position IS NULL
+                    THEN j.created_at
+                END,
+                CASE
+                    WHEN rotation.last_position IS NOT NULL THEN
+                        CASE
+                            WHEN workload_order.position > rotation.last_position
+                            THEN workload_order.position - rotation.last_position
+                            ELSE rotation.type_count
+                                 + workload_order.position
+                                 - rotation.last_position
+                        END
+                END,
+                j.created_at,
+                j.job_id
+
             LIMIT 1
             FOR UPDATE OF j SKIP LOCKED
         )
@@ -208,6 +264,19 @@ def claim_job_for_worker(conn, worker_id: str):
         """,
         (worker_id, worker_id),
     ).fetchone()
+
+    # Advance the rotation cursor only after successfully claiming a job
+    if claimed is not None:
+        conn.execute(
+            """
+            UPDATE workers
+            SET last_claimed_job_type = %s
+            WHERE worker_id = %s
+            """,
+            (claimed["config"]["type"], worker_id),
+        )
+
+    return claimed
 
 
 def requeue_jobs_of_lost_workers(conn, stale_seconds: int = 60):
