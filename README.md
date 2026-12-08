@@ -27,7 +27,11 @@ Both paths use a shared PostgreSQL-backed job queue.
 
 Workers do not need Kubernetes, Docker, or even Linux to participate in the platform.
 
-Mallard Cloud also supports capability-aware scheduling and resource admission. Workers advertise supported workload types, execution accelerators, total and available system memory, GPU inventory and VRAM, platform, architecture, and per-worker concurrency limits. The scheduler uses this information to determine whether a worker is eligible to claim a job.
+Mallard Cloud supports capability-aware scheduling and resource admission. Workers advertise supported workload types, execution accelerators, total and available system memory, GPU inventory and VRAM, platform, architecture, and per-worker concurrency limits.
+
+The scheduler uses this information to determine whether a worker is eligible to claim a job.
+
+The platform also exposes worker capacity information, making it possible to inspect current job slots, reported resources, and memory reservations.
 
 ## Architecture
 
@@ -41,6 +45,7 @@ Mallard Cloud also supports capability-aware scheduling and resource admission. 
                     │  Worker Registry        │
                     │  Capability Matching    │
                     │  Authentication         │
+                    │  Capacity Inspection    │
                     │  Metrics API            │
                     └────────────┬────────────┘
                                  │
@@ -63,8 +68,8 @@ Mallard Cloud also supports capability-aware scheduling and resource admission. 
         └────────┬────────┘              │  Heartbeats      │
                  │                       │  Capability      │
         ┌────────▼────────┐              │  Matching        │
-        │ Kubernetes Job  │              │  Round-Robin    │
-        │                 │              │  Scheduling     │
+        │ Kubernetes Job  │              │  Round-Robin     │
+        │                 │              │  Scheduling      │
         │ GPU / CPU       │              └────────┬────────┘
         │ Containers      │                       │
         └─────────────────┘              ┌────────▼────────┐
@@ -88,7 +93,7 @@ Mallard Cloud also supports capability-aware scheduling and resource admission. 
 | CPU workloads | Python, NumPy |
 | Monitoring | Prometheus |
 | Dashboards | Grafana |
-| Notifications | Alertmanager |
+| Notifications | Alertmanager, ntfy |
 | Experiment tracking | MLflow |
 | Future native worker | Go |
 
@@ -110,7 +115,7 @@ A worker:
 
 1. Registers itself with the platform.
 2. Advertises its hardware and execution capabilities.
-3. Sends periodic heartbeats.
+3. Sends periodic heartbeats and resource reports.
 4. Requests a compatible available job.
 5. Executes the workload locally.
 6. Streams metrics to the API.
@@ -135,9 +140,10 @@ The current worker capability and resource model includes:
 | `memory_mb` | Total system memory reported by the worker |
 | `platform` | Operating system |
 | `architecture` | CPU architecture |
-| `available_memory_mb` | Currently available system memory, refreshed through worker heartbeats |
+| `available_memory_mb` | Currently available system memory, refreshed through worker resource reports |
 | `max_concurrent_jobs` | Maximum number of jobs the worker may execute simultaneously |
 | GPU inventory | GPU model and VRAM information |
+| GPU available VRAM | Currently available VRAM reported by the worker |
 
 Jobs can specify execution requirements, including:
 
@@ -145,7 +151,7 @@ Jobs can specify execution requirements, including:
 - Supported platforms.
 - Supported architectures.
 - Minimum system memory (`min_memory_mb`).
-- GPU VRAM requirements.
+- GPU VRAM requirements (`min_vram_mb`).
 
 A worker can only claim a job when its advertised capabilities and current resource availability satisfy the job requirements.
 
@@ -182,13 +188,43 @@ This helps prevent workers supporting multiple workloads from repeatedly favorin
 
 #### Resource-Aware Admission
 
-RAM admission checks total system memory and recently reported available memory. It also accounts for memory reservations from jobs claimed since the latest resource report, preventing concurrent claims from repeatedly consuming the same reported free-memory capacity.
+RAM admission checks total system memory and recently reported available memory.
 
-GPU VRAM admission similarly accounts for existing job reservations so concurrent claims do not repeatedly consume the same available VRAM.
+The scheduler also accounts for memory reservations from jobs assigned since the latest resource report. This prevents concurrent claims from repeatedly consuming the same reported free-memory capacity.
+
+GPU VRAM admission similarly accounts for existing job reservations.
 
 These checks are admission estimates based on reported resources and declared job requirements, not hard runtime memory limits.
 
 Concurrent claims from the same worker are serialized through database locking. This protects per-worker concurrency limits, scheduling state, and resource reservations when multiple claim requests arrive simultaneously.
+
+#### Worker Capacity Inspection
+
+Mallard Cloud provides a capacity endpoint for inspecting a worker's current scheduling capacity.
+
+The endpoint reports:
+
+- Worker identity and execution environment.
+- Online/offline status.
+- Last heartbeat and resource-report timestamps.
+- Running job count.
+- Maximum concurrent jobs.
+- Available job slots.
+- Total and reported available system memory.
+- Reserved and schedulable system memory.
+- Reported available VRAM.
+- Reserved and schedulable VRAM.
+- Supported workload types and accelerators.
+
+For example:
+
+```http
+GET /workers/laptop-test/capacity
+```
+
+The capacity information distinguishes between resources reported by the worker and resources reserved by jobs assigned since its latest resource report.
+
+This provides visibility into the scheduler's admission calculations without requiring access to the worker itself.
 
 ## Job Lifecycle
 
@@ -276,6 +312,7 @@ Workers communicate with the API through authenticated HTTP endpoints.
 | GET | `/workers` | List registered workers |
 | GET | `/workers/{worker_id}` | Inspect a worker |
 | GET | `/workers/{worker_id}/jobs` | List a worker's jobs |
+| GET | `/workers/{worker_id}/capacity` | Inspect worker capacity and resource reservations |
 
 Worker authentication currently uses a shared bearer token configured through `WORKER_TOKEN`.
 
@@ -344,13 +381,13 @@ The current compute environment includes:
 |---|---|---|
 | `mallardhub` | Intel i7 + GTX 1060 3GB | Control plane, infrastructure, GPU training |
 | `mallard-server2` | Intel i3 Gen 10 + GTX 1650 4GB | GPU training |
-| `mallard-server3` | Intel i7 + GTX 750 Ti 2GB | GPU training |
+| `mallard-server3` | Intel i7 + GTX 750 Ti | GPU training |
 | `mallard-mpc1` | CPU-based systems | CPU workers |
 | `mallard-android-01` | Huawei Mate 20 Pro | Android edge worker |
 
 The Android device runs Python through Termux without root access or container support.
 
-A standalone NumPy MNIST experiment has already been verified on the device. Integration with the Mallard Cloud job scheduler is a future milestone.
+A standalone NumPy MNIST experiment has already been verified on the device. Integration with the Mallard Cloud training workload and scheduler remains a future milestone.
 
 ## Observability
 
@@ -362,6 +399,7 @@ The current infrastructure uses:
 - **Grafana** for dashboards.
 - **Alertmanager** for alert routing.
 - **MLflow** for experiment tracking.
+- **ntfy** for notifications.
 
 Monitoring includes:
 
@@ -472,6 +510,13 @@ curl http://localhost:8000/workers \
   -H "Authorization: Bearer your-worker-token"
 ```
 
+### Inspect Worker Capacity
+
+```bash
+curl http://localhost:8000/workers/laptop-test/capacity \
+  -H "Authorization: Bearer your-worker-token"
+```
+
 ### Submit a Test Job
 
 Submit a synthetic workload:
@@ -499,26 +544,28 @@ Mallard Cloud is actively evolving. The roadmap separates implemented infrastruc
 | 1 | Job lifecycle, concurrency, retries and cancellation | Complete |
 | 2 | Worker registry and communication | Complete |
 | 3 | Python pull worker and worker protocol | Complete |
-| 4 | Capability-aware scheduling, per-worker concurrency, RAM and VRAM admission, round-robin workload scheduling | Implemented |
-| 5 | Android worker integration | In progress |
+| 4 | Capability-aware scheduling, per-worker concurrency, RAM and VRAM admission, round-robin scheduling | Implemented |
+| 5 | Android pull-worker integration | In progress |
 | 6 | Logs, artifacts and live job views | Planned |
-| 7 | Worker observability | In progress |
+| 7 | Worker observability and capacity inspection | In progress |
 | 8 | MLP training and cross-hardware execution | In progress |
 
-### Upcoming milestones
+### Upcoming Milestones
 
-- Per-worker authentication credentials.
-- More comprehensive hardware capability detection.
-- CPU-aware resource admission.
-- Advanced scheduling policies and queue fairness.
-- Scheduling metrics and workload distribution visibility.
-- Android pull-worker integration.
-- NumPy CPU and PyTorch GPU MLP training.
-- Model artifacts and checkpoint uploads.
-- Centralized logs and live execution views.
-- Native Go worker agent.
-- Support for additional architectures and execution environments.
-- Add additional Android device as experimental Android cluster.
+- Implement a NumPy-based MNIST MLP trainer for CPU workers.
+- Integrate `mnist_mlp` into the pull-worker execution protocol.
+- Add PyTorch CUDA execution for compatible GPU workers.
+- Report training metrics through the existing metrics API.
+- Implement model artifact and checkpoint uploads.
+- Validate scheduling and execution across heterogeneous hardware.
+- Improve worker resource and hardware capability detection.
+- Add CPU-load-aware resource admission.
+- Introduce more advanced scheduling policies and queue fairness.
+- Add per-worker authentication credentials.
+- Improve centralized logs and live execution views.
+- Develop a native Go worker agent.
+- Support additional architectures and execution environments.
+- Add additional Android devices as experimental edge workers.
 
 ## Design Principles
 
@@ -554,8 +601,8 @@ The platform currently includes:
 - Configurable per-worker concurrency limits.
 - RAM-aware worker admission using available-memory reports and job memory reservations.
 - GPU VRAM-aware admission and reservations.
+- Worker capacity inspection through the API.
 - Concurrent claim coordination and duplicate-claim prevention.
-- Heterogeneous CPU/GPU worker compatibility.
 - Job retries and recovery.
 - Worker ownership validation and cancellation.
 - Idempotent metric ingestion and metrics APIs.
@@ -563,9 +610,9 @@ The platform currently includes:
 
 The scheduler can match jobs against worker workload types, accelerators, platform, architecture, and memory requirements. Pull workers support configurable concurrency limits, while resource-aware admission considers reported available memory and VRAM, including reservations for jobs claimed since the latest resource report.
 
-Concurrent scheduling tests verify that jobs are not claimed more than once, heterogeneous workers only claim compatible workloads, and concurrent requests respect per-worker concurrency and VRAM reservation limits.
+Concurrent scheduling tests verify that jobs are not claimed more than once, heterogeneous workers only claim compatible workloads, and concurrent requests respect per-worker concurrency and resource reservation limits.
 
-The next major step is improving scheduler fairness and queue behavior, alongside integrating real MLP training across GPU and CPU workers.
+The next major milestone is implementing real MNIST MLP training through the pull-worker execution path, beginning with NumPy CPU execution and expanding to PyTorch CUDA workers. This will move Mallard Cloud closer to its central goal: distributing real workloads across heterogeneous machines through one control plane.
 
 This is a long-term engineering project focused on understanding and building the foundations of a private heterogeneous compute platform.
 
