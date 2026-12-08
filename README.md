@@ -50,6 +50,7 @@ Mallard Cloud also supports capability-aware scheduling and resource admission. 
                     │  Jobs                   │
                     │  Workers                │
                     │  Capabilities           │
+                    │  Scheduling State       │
                     │  Metrics                │
                     └────────────┬────────────┘
                                  │
@@ -62,11 +63,13 @@ Mallard Cloud also supports capability-aware scheduling and resource admission. 
         └────────┬────────┘              │  Heartbeats      │
                  │                       │  Capability      │
         ┌────────▼────────┐              │  Matching        │
-        │ Kubernetes Job  │              └────────┬────────┘
-        │                 │                       │
-        │ GPU / CPU       │              ┌────────▼────────┐
-        │ Containers      │              │ Local Execution │
-        └─────────────────┘              │                 │
+        │ Kubernetes Job  │              │  Round-Robin    │
+        │                 │              │  Scheduling     │
+        │ GPU / CPU       │              └────────┬────────┘
+        │ Containers      │                       │
+        └─────────────────┘              ┌────────▼────────┐
+                                         │ Local Execution │
+                                         │                 │
                                          │ CPU / GPU       │
                                          │ Edge Devices    │
                                          └─────────────────┘
@@ -150,7 +153,34 @@ For example, a CPU-only worker cannot claim a CUDA-required job, even if it has 
 
 Hardware inventory and executable capabilities are deliberately separate. A GPU is not considered available for workload execution until the worker advertises a compatible execution backend.
 
-The scheduler supports capability matching, configurable per-worker concurrency, RAM-aware admission, and GPU VRAM-aware admission.
+The scheduler supports:
+
+- Capability matching by workload type.
+- CPU and CUDA accelerator matching.
+- Platform and architecture restrictions.
+- Configurable per-worker concurrency.
+- RAM-aware admission.
+- GPU VRAM-aware admission.
+- Per-worker round-robin workload scheduling.
+
+#### Round-Robin Workload Scheduling
+
+Workers supporting multiple workload types use a per-worker scheduling cursor to rotate between supported workload types.
+
+The scheduling behavior is:
+
+1. A worker's first claim preserves global FIFO ordering.
+2. After a successful claim, the worker records the claimed workload type.
+3. Subsequent claims prioritize the next supported workload type in the worker's capability list.
+4. Workload types without eligible queued jobs are skipped.
+5. Scheduling wraps around to the beginning of the supported workload list.
+6. FIFO ordering is preserved within each workload type.
+
+The scheduling cursor advances only after a successful claim.
+
+This helps prevent workers supporting multiple workloads from repeatedly favoring one workload type while other supported workloads remain queued.
+
+#### Resource-Aware Admission
 
 RAM admission checks total system memory and recently reported available memory. It also accounts for memory reservations from jobs claimed since the latest resource report, preventing concurrent claims from repeatedly consuming the same reported free-memory capacity.
 
@@ -158,7 +188,7 @@ GPU VRAM admission similarly accounts for existing job reservations so concurren
 
 These checks are admission estimates based on reported resources and declared job requirements, not hard runtime memory limits.
 
-Concurrent claims from the same worker are serialized through database locking. This protects per-worker concurrency limits and resource reservations when multiple claim requests arrive simultaneously.
+Concurrent claims from the same worker are serialized through database locking. This protects per-worker concurrency limits, scheduling state, and resource reservations when multiple claim requests arrive simultaneously.
 
 ## Job Lifecycle
 
@@ -205,6 +235,8 @@ The platform includes several mechanisms to handle failures:
 - Concurrent job execution with configurable per-worker limits.
 - Execution-target filtering.
 - Capability-aware worker scheduling.
+- Per-worker round-robin workload scheduling.
+- FIFO ordering within workload types.
 - RAM-aware worker admission and memory reservations.
 - GPU VRAM-aware admission and reservations.
 - Per-worker claim serialization to protect concurrency and resource limits.
@@ -467,10 +499,10 @@ Mallard Cloud is actively evolving. The roadmap separates implemented infrastruc
 | 1 | Job lifecycle, concurrency, retries and cancellation | Complete |
 | 2 | Worker registry and communication | Complete |
 | 3 | Python pull worker and worker protocol | Complete |
-| 4 | Capability-aware scheduling, per-worker concurrency, RAM and VRAM admission | Implemented |
+| 4 | Capability-aware scheduling, per-worker concurrency, RAM and VRAM admission, round-robin workload scheduling | Implemented |
 | 5 | Android worker integration | In progress |
 | 6 | Logs, artifacts and live job views | Planned |
-| 7 | Unified worker observability | In progress |
+| 7 | Worker observability | In progress |
 | 8 | MLP training and cross-hardware execution | In progress |
 
 ### Upcoming milestones
@@ -478,9 +510,8 @@ Mallard Cloud is actively evolving. The roadmap separates implemented infrastruc
 - Per-worker authentication credentials.
 - More comprehensive hardware capability detection.
 - CPU-aware resource admission.
-- Worker classes and scheduling policies.
-- Scheduler fairness and queue behavior.
-- Additional scheduling tests for heterogeneous worker eligibility.
+- Advanced scheduling policies and queue fairness.
+- Scheduling metrics and workload distribution visibility.
 - Android pull-worker integration.
 - NumPy CPU and PyTorch GPU MLP training.
 - Model artifacts and checkpoint uploads.
@@ -519,11 +550,12 @@ The platform currently includes:
 - HTTP pull-worker registration and execution.
 - Worker heartbeats and availability tracking.
 - Capability-aware worker scheduling.
+- Per-worker round-robin workload scheduling with FIFO ordering within workload types.
 - Configurable per-worker concurrency limits.
 - RAM-aware worker admission using available-memory reports and job memory reservations.
 - GPU VRAM-aware admission and reservations.
 - Concurrent claim coordination and duplicate-claim prevention.
-- Concurrency-tested worker scheduling, including per-worker concurrency limits and VRAM reservation checks.
+- Heterogeneous CPU/GPU worker compatibility.
 - Job retries and recovery.
 - Worker ownership validation and cancellation.
 - Idempotent metric ingestion and metrics APIs.
@@ -531,7 +563,7 @@ The platform currently includes:
 
 The scheduler can match jobs against worker workload types, accelerators, platform, architecture, and memory requirements. Pull workers support configurable concurrency limits, while resource-aware admission considers reported available memory and VRAM, including reservations for jobs claimed since the latest resource report.
 
-Concurrent claim tests verify that jobs are not claimed more than once and that concurrent requests respect per-worker concurrency and VRAM reservation limits.
+Concurrent scheduling tests verify that jobs are not claimed more than once, heterogeneous workers only claim compatible workloads, and concurrent requests respect per-worker concurrency and VRAM reservation limits.
 
 The next major step is improving scheduler fairness and queue behavior, alongside integrating real MLP training across GPU and CPU workers.
 
