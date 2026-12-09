@@ -15,6 +15,7 @@ k3s.yaml
 .venv
 __pycache__
 *.py[cod]
+*.pyc
 *.egg-info
 .pytest_cache
 .mypy_cache
@@ -37,3 +38,6 @@ temp-test
 build/
 dist/
 wheels/
+
+# Node
+node_modules
