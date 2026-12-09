@@ -734,3 +734,10 @@ This is a long-term engineering project focused on understanding and building th
 
 **Mallard Cloud**  
 *One platform. Different machines. Shared compute.*
+
+## License
+
+Copyright 2026 Mallard
+
+Licensed under the Apache License, Version 2.0.
+See [LICENSE](LICENSE) for details.
