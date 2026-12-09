@@ -1,0 +1,61 @@
+services:
+  postgres:
+    image: postgres:18
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?Set POSTGRES_DB in Portainer}
+      POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER in Portainer}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in Portainer}
+    volumes:
+      - /srv/mallard-cloud/postgres:/var/lib/postgresql
+    networks:
+      - scribble
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    security_opt:
+      - no-new-privileges:true
+
+  silo:
+    image: pgsty/silo:RELEASE.2026-12-07T07-00-00Z
+    restart: unless-stopped
+    user: "10001:10001"
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: ${SILO_ROOT_USER:?Set SILO_ROOT_USER in Portainer}
+      MINIO_ROOT_PASSWORD: ${SILO_ROOT_PASSWORD:?Set SILO_ROOT_PASSWORD in Portainer}
+    volumes:
+      - /srv/mallard-cloud/silo:/data
+    networks:
+      - scribble
+    healthcheck:
+      test: ["CMD", "silo", "healthcheck", "ready"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    security_opt:
+      - no-new-privileges:true
+
+  api:
+    image: ${SCRIBBLE_IMAGE:?Set SCRIBBLE_IMAGE in Portainer}
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      WORKER_TOKEN: ${WORKER_TOKEN:?Set WORKER_TOKEN in Portainer}
+      ENABLE_K8S_CONTROLLER: "0"
+    ports:
+      - "8081:8000"
+    networks:
+      - scribble
+    security_opt:
+      - no-new-privileges:true
+
+networks:
+  scribble:
+    name: scribble
+    driver: bridge

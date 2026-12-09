@@ -1,0 +1,39 @@
+# Git
+.git
+.gitignore
+
+# Secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+kubeconfig
+k3s.yaml
+
+# Python
+.venv
+__pycache__
+*.py[cod]
+*.egg-info
+.pytest_cache
+.mypy_cache
+.ruff_cache
+
+# Development
+tests/
+check_kubernetes.py
+check_schemas.py
+start.sh
+temp-test
+
+# Editor and OS files
+.idea/
+.vscode/
+*.kate-swp
+.DS_Store
+
+# Build artifacts
+build/
+dist/
+wheels/
