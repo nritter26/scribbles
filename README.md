@@ -1,3 +1,5 @@
+![Github Banner](./docs/banner.png)
+
 # Mallard Cloud
 
 **A self-hosted heterogeneous compute platform.**
