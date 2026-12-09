@@ -12,6 +12,50 @@ The goal is to build a private, AWS-inspired compute platform while learning and
 
 ---
 
+# The Lord of the Nodes Book I: The Fellowship of the Nodes
+
+An account of the First Age of Mallard Cloud
+
+It began with the forging of the Great Nodes.
+
+Two were given to the GPU Lords, the fastest and fairest of all machines, blessed with the power to accelerate the great calculations.
+
+One was given to the Mate20 Pro, a lord of great memory management, king of the Android halls, who ruled over the lands of Termux without root or container.
+
+And one node was given to the Special One, the Mini PC, whose heart burned with a single desire:
+
+**GPU**
+
+For within each node was bound the strength and will to govern its own domain.
+
+But they were all deceived.
+
+For another node was made.
+
+In the land of Ducks, in the fires of Mallard's Lab, the Great Mallard forged in secret a Master Node to control all others.
+
+A node above all nodes.
+
+A control plane above all execution.
+
+A scheduler to bind their power.
+
+A database to remember their deeds.
+
+And a queue to command their destiny.
+
+And into this Master Node was poured the power of PostgreSQL, the wisdom of FastAPI, and the ancient magic of Kubernetes.
+
+**One API to command them all.**
+
+**One database to find them.**
+
+**One scheduler to bring them all, and in the shared compute bind them.**
+
+**ONE NODE TO RULE THEM ALL.**
+
+🦆 The Mallard Cloud Chronicles — Book I: The Fellowship of the Nodes
+
 ## Overview
 
 Mallard Cloud separates workload orchestration from workload execution.
@@ -95,6 +139,7 @@ The platform also exposes worker capacity information, making it possible to ins
 | Dashboards | Grafana |
 | Notifications | Alertmanager, ntfy |
 | Experiment tracking | MLflow |
+| Object storage | Silo (S3-compatible) |
 | Future native worker | Go |
 
 ## Execution Models
@@ -118,7 +163,7 @@ A worker:
 3. Sends periodic heartbeats and resource reports.
 4. Requests a compatible available job.
 5. Executes the workload locally.
-6. Streams metrics to the API.
+6. Reports metrics to the API.
 7. Reports completion or failure.
 
 Workers do not require inbound network connectivity. They only need to reach the API.
@@ -342,34 +387,80 @@ Mallard Cloud is being developed with machine learning workloads as its first ma
 |---|---|---|
 | `fake` | Synthetic workload for testing the worker protocol and metrics | Implemented |
 | `gpu_demo` | PyTorch GPU demonstration workload | Implemented |
-| `mnist_mlp` | MNIST multilayer perceptron training | In development |
+| `mnist_mlp` | NumPy-based MNIST multilayer perceptron training through pull workers | Implemented; Validated end-to-end |
 
-The current pull-worker implementation supports the `fake` workload. The GPU demonstration currently uses Kubernetes execution.
+The `fake` workload is available through the pull-worker execution path. The GPU demonstration currently uses Kubernetes execution.
 
-### MLP Training — A Core Goal
+### MNIST MLP Training
 
-A major near-term milestone is implementing a real MNIST MLP workload that can execute across different hardware.
+A real MNIST MLP training workload is now implemented in the Python pull worker.
+
+The initial implementation uses NumPy for CPU-based training and supports:
+
+- MNIST dataset loading.
+- Configurable MLP hidden-layer size.
+- Configurable epochs, batch size, and learning rate.
+- Forward propagation and backpropagation.
+- Training and test loss.
+- Training and test accuracy.
+- Epoch-level metric reporting through the existing metrics API.
+
+The first production training run completed successfully on `mallard-i7-mpc` using CPU-only execution.
+
+**Production validation — Job 2**
+
+| Setting | Value |
+|---|---|
+| Execution path | HTTP pull worker |
+| Worker | `mallard-i7-mpc` |
+| Backend | Python / NumPy |
+| Accelerator | CPU |
+| Epochs | 2 |
+| Batch size | 64 |
+| Hidden size | 128 |
+| Learning rate | 0.001 |
+| Final status | `SUCCEEDED` |
+| Attempts | 1 |
+
+Training results:
+
+| Metric | Epoch 1 | Epoch 2 |
+|---|---:|---:|
+| Training loss | 1.5815 | 1.1098 |
+| Training accuracy | 66.39% | 78.12% |
+| Test loss | 1.5643 | 1.0860 |
+| Test accuracy | 67.69% | 78.90% |
+
+All eight epoch-level metrics were successfully persisted in PostgreSQL.
+
+This validates the end-to-end CPU pull-worker training workflow, including job submission, scheduling, dataset loading, model execution, metric reporting, and persistence.
+
+These results are an initial functional validation, not a hardware performance benchmark.
+
+### Cross-Hardware MLP Training — Next Milestone
+
+The longer-term goal is to support the same training workload across different hardware and execution environments.
+
+![Fleet Worker](./docs/fleet.png)
 
 The intended execution paths are:
 
-| Worker type | Training backend |
+| Worker type | Intended training backend |
 |---|---|
-| NVIDIA GPU worker | PyTorch |
+| NVIDIA GPU worker | PyTorch CUDA |
 | Linux CPU worker | NumPy |
 | Android / Termux worker | NumPy |
 
-The planned workload will support:
+The next stages include:
 
-- MNIST dataset training.
-- Configurable MLP architecture and training parameters.
-- Training and validation metrics.
+- PyTorch CUDA execution for compatible GPU workers.
+- Android pull-worker execution of the integrated MNIST trainer.
 - Model artifact uploads.
 - Checkpoint support.
-- Execution across compatible heterogeneous workers.
+- Scheduling across compatible heterogeneous workers.
+- Comparing training performance across different hardware.
 
-The objective is to submit one training job through Mallard Cloud and let the platform route it to a suitable worker.
-
-**Cross-hardware MLP scheduling and execution are not yet implemented.**
+The NumPy CPU pull-worker implementation is already working. GPU and Android integration remain separate milestones.
 
 ## Current Infrastructure
 
@@ -380,14 +471,16 @@ The current compute environment includes:
 | Node | Hardware | Intended role |
 |---|---|---|
 | `mallardhub` | Intel i7 + GTX 1060 3GB | Control plane, infrastructure, GPU training |
-| `mallard-server2` | Intel i3 Gen 10 + GTX 1650 4GB | GPU training |
-| `mallard-server3` | Intel i7 + GTX 750 Ti | GPU training |
-| `mallard-mpc1` | CPU-based systems | CPU workers |
+| `mallard-server2` | Intel i3 Gen 10 + GTX 1650 Super 4GB | Kubernetes GPU training |
+| `mallard-server3` | Intel i7 + GTX 750 Ti 2GB | Experimental pull worker |
+| `mallard-i7-mpc` | Intel i7-1060NG7 | CPU pull worker |
 | `mallard-android-01` | Huawei Mate 20 Pro | Android edge worker |
 
 The Android device runs Python through Termux without root access or container support.
 
-A standalone NumPy MNIST experiment has already been verified on the device. Integration with the Mallard Cloud training workload and scheduler remains a future milestone.
+A standalone NumPy MNIST experiment has already been verified on the device. Integration with the production Mallard Cloud training workload remains a future milestone.
+
+GPU resources must not be allocated to Kubernetes and independent pull-worker execution simultaneously. GPU scheduling across execution paths requires explicit resource ownership.
 
 ## Observability
 
@@ -447,6 +540,8 @@ scribs/
 │   ├── __init__.py
 │   ├── runner.py
 │   └── trainers/
+│       ├── mnist_mlp.py
+│       └── mnist_data.py
 │
 ├── tests/
 ├── migrate.sh
@@ -533,7 +628,23 @@ curl -X POST http://localhost:8000/jobs \
   }'
 ```
 
-The worker should claim the compatible job, execute it, stream metrics, and report its final status.
+To submit an MNIST MLP training job:
+
+```bash
+curl -X POST http://localhost:8000/jobs \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "config": {
+      "type": "mnist_mlp",
+      "epochs": 2,
+      "batch_size": 64,
+      "learning_rate": 0.001,
+      "hidden_size": 128
+    }
+  }'
+```
+
+The pull worker must advertise support for the requested workload and satisfy the job's execution requirements.
 
 ## Development Roadmap
 
@@ -547,17 +658,18 @@ Mallard Cloud is actively evolving. The roadmap separates implemented infrastruc
 | 4 | Capability-aware scheduling, per-worker concurrency, RAM and VRAM admission, round-robin scheduling | Implemented |
 | 5 | Android pull-worker integration | In progress |
 | 6 | Logs, artifacts and live job views | Planned |
-| 7 | Worker observability and capacity inspection | In progress |
-| 8 | MLP training and cross-hardware execution | In progress |
+| 7 | Worker observability and capacity inspection | Implemented / ongoing |
+| 8 | NumPy MNIST MLP CPU training through pull workers | Implemented; production-tested |
+| 9 | PyTorch CUDA pull-worker training | Planned |
+| 10 | Cross-hardware scheduling and training validation | In progress |
 
 ### Upcoming Milestones
 
-- Implement a NumPy-based MNIST MLP trainer for CPU workers.
-- Integrate `mnist_mlp` into the pull-worker execution protocol.
+- Integrate the MNIST trainer with Android pull workers.
 - Add PyTorch CUDA execution for compatible GPU workers.
-- Report training metrics through the existing metrics API.
+- Expand capability-aware scheduling for heterogeneous training workloads.
 - Implement model artifact and checkpoint uploads.
-- Validate scheduling and execution across heterogeneous hardware.
+- Compare training performance across CPU and GPU hardware.
 - Improve worker resource and hardware capability detection.
 - Add CPU-load-aware resource admission.
 - Introduce more advanced scheduling policies and queue fairness.
@@ -606,13 +718,15 @@ The platform currently includes:
 - Job retries and recovery.
 - Worker ownership validation and cancellation.
 - Idempotent metric ingestion and metrics APIs.
+- NumPy-based MNIST MLP training through the pull-worker execution path.
+- Production validation of CPU-based MNIST training, including epoch-level training and test metrics.
 - Prometheus and Grafana-based infrastructure monitoring.
 
 The scheduler can match jobs against worker workload types, accelerators, platform, architecture, and memory requirements. Pull workers support configurable concurrency limits, while resource-aware admission considers reported available memory and VRAM, including reservations for jobs claimed since the latest resource report.
 
 Concurrent scheduling tests verify that jobs are not claimed more than once, heterogeneous workers only claim compatible workloads, and concurrent requests respect per-worker concurrency and resource reservation limits.
 
-The next major milestone is implementing real MNIST MLP training through the pull-worker execution path, beginning with NumPy CPU execution and expanding to PyTorch CUDA workers. This will move Mallard Cloud closer to its central goal: distributing real workloads across heterogeneous machines through one control plane.
+The next major milestone is expanding real MNIST MLP training across heterogeneous hardware, starting with Android CPU workers and PyTorch CUDA workers. Model artifact storage and checkpoint support will extend the platform beyond metric reporting.
 
 This is a long-term engineering project focused on understanding and building the foundations of a private heterogeneous compute platform.
 
