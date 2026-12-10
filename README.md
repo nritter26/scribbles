@@ -389,15 +389,22 @@ Mallard Cloud is being developed with machine learning workloads as its first ma
 |---|---|---|
 | `fake` | Synthetic workload for testing the worker protocol and metrics | Implemented |
 | `gpu_demo` | PyTorch GPU demonstration workload | Implemented |
-| `mnist_mlp` | NumPy-based MNIST multilayer perceptron training through pull workers | Implemented; Validated end-to-end |
+| `mnist_mlp` | MNIST multilayer perceptron training through pull workers, using NumPy on CPU or PyTorch on CUDA | Implemented; CPU and CUDA validated end-to-end |
 
-The `fake` workload is available through the pull-worker execution path. The GPU demonstration currently uses Kubernetes execution.
+The `fake` workload is available through the pull-worker execution path. The `gpu_demo` workload currently uses Kubernetes execution.
 
 ### MNIST MLP Training
 
-A real MNIST MLP training workload is now implemented in the Python pull worker.
+A real MNIST MLP training workload is implemented in the Python pull worker with two execution backends:
 
-The initial implementation uses NumPy for CPU-based training and supports:
+- **NumPy** for CPU workers, including lightweight environments such as Android / Termux.
+- **PyTorch** for compatible NVIDIA CUDA workers.
+
+The worker selects the backend using the job's `requirements.accelerator` value. CUDA jobs require an available PyTorch CUDA runtime; they do not silently fall back to CPU execution.
+
+PyTorch is installed separately in GPU-worker environments rather than included in the common worker dependencies. This keeps the default worker lightweight for CPU-only and Android / Termux deployments.
+
+The shared workload supports:
 
 - MNIST dataset loading.
 - Configurable MLP hidden-layer size.
@@ -407,7 +414,7 @@ The initial implementation uses NumPy for CPU-based training and supports:
 - Training and test accuracy.
 - Epoch-level metric reporting through the existing metrics API.
 
-The first production training run completed successfully on `mallard-i7-mpc` using CPU-only execution.
+The first production training run completed successfully on `mallard-i7-mpc` using CPU-only NumPy execution. A subsequent end-to-end CUDA run completed successfully on `mallardhub` using its NVIDIA GTX 1060 3GB. The same integrated NumPy workload has also completed successfully on the Mate 20 Pro through the Android pull worker.
 
 **Production validation — Job 2**
 
@@ -439,6 +446,74 @@ This validates the end-to-end CPU pull-worker training workflow, including job s
 
 These results are an initial functional validation, not a hardware performance benchmark.
 
+**CUDA validation — Job 7**
+
+| Setting | Value |
+|---|---|
+| Execution path | HTTP pull worker |
+| Worker | `mallardhub-gpu` |
+| Hardware | NVIDIA GeForce GTX 1060 3GB |
+| Backend | Python / PyTorch |
+| Accelerator | CUDA |
+| Minimum requested VRAM | 512 MB |
+| Epochs | 2 |
+| Batch size | 64 |
+| Hidden size | 128 |
+| Learning rate | 0.001 |
+| Final status | `SUCCEEDED` |
+| Attempts | 1 |
+
+Training results:
+
+| Metric | Epoch 1 | Epoch 2 |
+|---|---:|---:|
+| Training loss | 1.6635 | 1.1967 |
+| Training accuracy | 63.39% | 75.38% |
+| Test loss | 1.6466 | 1.1706 |
+| Test accuracy | 65.16% | 76.88% |
+
+All eight epoch-level metrics were successfully persisted through the existing worker metrics API in PostgreSQL.
+
+This validates CUDA capability advertisement, accelerator-aware scheduling, VRAM requirement matching, PyTorch execution on the GPU, and end-to-end metric persistence through the HTTP pull-worker path.
+
+The CPU and CUDA results are functional validations using the same workload configuration. They are not yet a controlled hardware performance comparison.
+
+**Android validation — Job 5**
+
+| Setting | Value |
+|---|---|
+| Execution path | HTTP pull worker |
+| Worker | `mallard-android-01` |
+| Device | Huawei Mate 20 Pro (LYA-L29) |
+| Operating system | Android 10 |
+| Architecture | ARM64 (`aarch64`) |
+| Runtime | Python 3.14.10 / NumPy 2.5.5 |
+| Backend | NumPy |
+| Accelerator | CPU |
+| Epochs | 2 |
+| Batch size | 64 |
+| Hidden size | 128 |
+| Learning rate | 0.001 |
+| Minimum requested system memory | 512 MB |
+| Execution duration | Approximately 62.17 seconds |
+| Final status | `SUCCEEDED` |
+| Attempts | 1 |
+
+Training results:
+
+| Metric | Epoch 1 | Epoch 2 |
+|---|---:|---:|
+| Training loss | 1.5462 | 1.1294 |
+| Training accuracy | 66.37% | 76.15% |
+| Test loss | 1.5237 | 1.1027 |
+| Test accuracy | 67.71% | 77.00% |
+
+All eight epoch-level metrics were successfully reported through the worker metrics API and persisted in PostgreSQL.
+
+This validates the integrated Android pull-worker workflow: worker registration, capability-aware job assignment, local NumPy training through Termux, metric reporting, and job completion. The run demonstrates that an unrooted Android device can participate as a CPU edge worker without Kubernetes or Docker.
+
+These results are functional validation, not a controlled performance benchmark. Android resource usage and comparative performance still need to be measured systematically.
+
 ### Cross-Hardware MLP Training — Next Milestone
 
 The longer-term goal is to support the same training workload across different hardware and execution environments.
@@ -447,22 +522,23 @@ The longer-term goal is to support the same training workload across different h
 
 The intended execution paths are:
 
-| Worker type | Intended training backend |
-|---|---|
-| NVIDIA GPU worker | PyTorch CUDA |
-| Linux CPU worker | NumPy |
-| Android / Termux worker | NumPy |
+| Worker type | Training backend | Validation status |
+|---|---|---|
+| `mallardhub-gpu` — GTX 1060 3GB | PyTorch CUDA | Validated end-to-end |
+| Linux CPU worker (`mallard-i7-mpc`) | NumPy | Validated end-to-end |
+| NVIDIA GPU worker (`mallard-server2`) | PyTorch CUDA | Next validation target |
+| Android / Termux worker (`mallard-android-01`) | NumPy | Validated end-to-end |
 
 The next stages include:
 
-- PyTorch CUDA execution for compatible GPU workers.
-- Android pull-worker execution of the integrated MNIST trainer.
+- Validate CUDA execution on the second GPU worker (`mallard-server2`, GTX 1650).
+- Integrate and validate the NumPy MNIST trainer through the Android pull worker.
+- Compare execution time, training metrics, and resource usage across devices.
 - Model artifact uploads.
 - Checkpoint support.
-- Scheduling across compatible heterogeneous workers.
-- Comparing training performance across different hardware.
+- Broader scheduling validation across compatible heterogeneous workers.
 
-The NumPy CPU pull-worker implementation is already working. GPU and Android integration remain separate milestones.
+The NumPy CPU and PyTorch CUDA pull-worker implementations are working and have both been validated end-to-end. Android production worker integration and cross-device comparison remain open milestones.
 
 ## Current Infrastructure
 
@@ -480,7 +556,7 @@ The current compute environment includes:
 
 The Android device runs Python through Termux without root access or container support.
 
-A standalone NumPy MNIST experiment has already been verified on the device. Integration with the production Mallard Cloud training workload remains a future milestone.
+The integrated NumPy MNIST workload has been validated through the production HTTP pull-worker path on `mallard-android-01`. The device is a Huawei Mate 20 Pro (LYA-L29) running Android 10 on ARM64 (`aarch64`), with Python 3.14.10 and NumPy 2.5.5. It executes the workload using CPU-only NumPy; no NVIDIA GPU is present.
 
 GPU resources must not be allocated to Kubernetes and independent pull-worker execution simultaneously. GPU scheduling across execution paths requires explicit resource ownership.
 
@@ -543,6 +619,7 @@ scribs/
 │   ├── runner.py
 │   └── trainers/
 │       ├── mnist_mlp.py
+│       ├── mnist_pytorch.py
 │       └── mnist_data.py
 │
 ├── tests/
@@ -658,17 +735,17 @@ Mallard Cloud is actively evolving. The roadmap separates implemented infrastruc
 | 2 | Worker registry and communication | Complete |
 | 3 | Python pull worker and worker protocol | Complete |
 | 4 | Capability-aware scheduling, per-worker concurrency, RAM and VRAM admission, round-robin scheduling | Implemented |
-| 5 | Android pull-worker integration | In progress |
+| 5 | Android pull-worker integration | Implemented; validated end-to-end |
 | 6 | Logs, artifacts and live job views | Planned |
 | 7 | Worker observability and capacity inspection | Implemented / ongoing |
 | 8 | NumPy MNIST MLP CPU training through pull workers | Implemented; production-tested |
-| 9 | PyTorch CUDA pull-worker training | Planned |
+| 9 | PyTorch CUDA pull-worker training | Implemented; validated end-to-end |
 | 10 | Cross-hardware scheduling and training validation | In progress |
 
 ### Upcoming Milestones
 
-- Integrate the MNIST trainer with Android pull workers.
-- Add PyTorch CUDA execution for compatible GPU workers.
+- Validate PyTorch CUDA execution on the GTX 1650 worker.
+- Compare training performance and resource usage across CPU, GPU, and Android devices.
 - Expand capability-aware scheduling for heterogeneous training workloads.
 - Implement model artifact and checkpoint uploads.
 - Compare training performance across CPU and GPU hardware.
@@ -721,14 +798,17 @@ The platform currently includes:
 - Worker ownership validation and cancellation.
 - Idempotent metric ingestion and metrics APIs.
 - NumPy-based MNIST MLP training through the pull-worker execution path.
-- Production validation of CPU-based MNIST training, including epoch-level training and test metrics.
+- PyTorch-based MNIST MLP training through CUDA-enabled pull workers.
+- End-to-end CPU, CUDA, and Android MNIST training validation, including persisted epoch-level training and test metrics.
+- Android / Termux pull-worker integration on an unrooted ARM64 device.
+- Accelerator-aware scheduling that distinguishes physical GPU inventory from an executable CUDA backend.
 - Prometheus and Grafana-based infrastructure monitoring.
 
 The scheduler can match jobs against worker workload types, accelerators, platform, architecture, and memory requirements. Pull workers support configurable concurrency limits, while resource-aware admission considers reported available memory and VRAM, including reservations for jobs claimed since the latest resource report.
 
 Concurrent scheduling tests verify that jobs are not claimed more than once, heterogeneous workers only claim compatible workloads, and concurrent requests respect per-worker concurrency and resource reservation limits.
 
-The next major milestone is expanding real MNIST MLP training across heterogeneous hardware, starting with Android CPU workers and PyTorch CUDA workers. Model artifact storage and checkpoint support will extend the platform beyond metric reporting.
+The next major milestone is cross-device validation of the existing MNIST MLP workload: validating the second NVIDIA GPU worker and comparing execution time, training metrics, and resource usage across devices. CPU, CUDA, and Android pull-worker execution have all completed end-to-end validation. Model artifact storage and checkpoint support will extend the platform beyond metric reporting.
 
 This is a long-term engineering project focused on understanding and building the foundations of a private heterogeneous compute platform.
 
