@@ -12,6 +12,10 @@ TRAINERS: dict[str, Path] = {
     "mnist_mlp": Path(__file__).parent / "trainers" / "mnist_mlp.py",
 }
 
+PYTORCH_TRAINERS: dict[str, Path] = {
+    "mnist_mlp": Path(__file__).parent / "trainers" / "mnist_pytorch.py",
+}
+
 CANCEL_POLL_S = 1.0
 TERMINATE_GRACE_S = 5.0
 
@@ -48,7 +52,22 @@ def run_job(
     """Run one job's trainer, monitoring cancellation and ownership"""
     config: dict[str, Any] = job["config"]
     trainer_type = config["type"]
-    script = TRAINERS.get(trainer_type)
+
+    requirements = job.get("requirements") or {}
+    accelerator = requirements.get("accelerator", "cpu")
+
+    if accelerator not in {"cpu", "cuda"}:
+        raise ValueError(f"unsupported accelerator: {accelerator}")
+
+    if accelerator == "cuda":
+        script = PYTORCH_TRAINERS.get(trainer_type)
+
+    if script is None:
+        raise ValueError(f"trainer {trainer_type} does not support CUDA")
+
+        config = {**config, "device": "cuda"}
+    else:
+        script = TRAINERS.get(trainer_type)
 
     if script is None:
         raise ValueError(f"unknown trainer: {trainer_type}")

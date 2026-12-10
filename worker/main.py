@@ -70,6 +70,30 @@ def get_memory_info() -> tuple[int, int]:
             return 0, 0
 
 
+def get_torch_cuda_info() -> dict | None:
+    """Return CUDA device information only when PyTorch can use CUDA"""
+    try:
+        import torch
+
+        if not torch.cuda.is_available():
+            return None
+
+        device = torch.cuda.current_device()
+        properties = torch.cuda.get_device_properties(device)
+        free_memory, total_memory = torch.cuda.mem_get_info(device)
+
+        return {
+            "name": properties.name,
+            "device_count": torch.cuda.device_count(),
+            "vram_mb": total_memory // (1024 * 1024),
+            "available_vram_mb": free_memory // (1024 * 1024),
+        }
+
+    except (ImportError, RuntimeError, AssertionError) as exc:
+        log.info("PyTorch CUDA unavailable: %s", exc)
+        return None
+
+
 def get_capabilities() -> dict:
     total_memory, _ = get_memory_info()
 
@@ -92,7 +116,6 @@ def get_capabilities() -> dict:
             check=True,
         )
 
-        # Use the first NVIDIA GPU.
         name, total_vram, available_vram = (
             value.strip()
             for value in result.stdout.strip().splitlines()[0].split(",", 2)
@@ -111,7 +134,19 @@ def get_capabilities() -> dict:
         IndexError,
         ValueError,
     ):
-        log.info("NVIDIA GPU not detected; using CPU capabilities")
+        log.info("NVIDIA GPU not detected")
+
+    cuda_info = get_torch_cuda_info()
+
+    if cuda_info is not None:
+        capabilities["accelerators"].append("cuda")
+        capabilities["cuda"] = cuda_info
+
+        log.info(
+            "CUDA available: %s (%d device(s))",
+            cuda_info["name"],
+            cuda_info["device_count"],
+        )
 
     return capabilities
 
