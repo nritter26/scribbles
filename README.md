@@ -89,7 +89,7 @@ Scribbles has evolved beyond its original job orchestration service into a colle
 | Scribbles Cloud | Job orchestration and compute control plane | Operational |
 | Scribbles Workers | Distributed workload execution | Operational |
 | Scribbles Board | Experiment management and platform interface | Deployed |
-| MLflow | Experiment tracking and run management | Deployed; run and metric synchronization validated |
+| MLflow | Experiment tracking and run management | Deployed; run, parameter, metric, dataset, and lifecycle synchronization validated |
 | Silo | S3-compatible object storage | Deployed; artifact lifecycle ongoing |
 | Prometheus | Metrics collection | Deployed |
 | Grafana | Infrastructure dashboards | Deployed |
@@ -629,13 +629,13 @@ The next stages include comparative performance evaluation, artifact uploads, ch
 
 # MLflow Experiment Tracking
 
-**Status: Deployed; end-to-end run, metric, and lifecycle synchronization validated.**
+**Status: Deployed; end-to-end run, parameter, metric, dataset, and lifecycle synchronization validated.**
 
 Scribbles integrates with MLflow to provide experiment tracking for distributed workloads.
 
 The integration connects the job lifecycle managed by Scribbles Cloud with the experiment tracking capabilities of MLflow.
 
-PostgreSQL remains the authoritative source of job and metric data. MLflow acts as the downstream experiment tracking and visualization system.
+PostgreSQL remains the authoritative source of job, configuration, metric, and dataset-provenance data. MLflow acts as the downstream experiment tracking and visualization system.
 
 ## Integration Architecture
 
@@ -643,25 +643,29 @@ PostgreSQL remains the authoritative source of job and metric data. MLflow acts 
              Pull Worker
                   |
                   v
-            Scribbles API
+             Scribbles API
                   |
-          ┌───────┴────────┐
-          |                |
-          v                v
-      PostgreSQL         MLflow
-      Source of          Experiment
-        Truth             Tracking
-          |                ^
-          |                |
-          └── Background ──┘
-                Sync
+           ┌──────┴────────┐
+           |               |
+           v               v
+       PostgreSQL        MLflow
+       Source of         Experiment
+         Truth            Tracking
+           |               ^
+           |               |
+           └── Background ─┘
+                 Sync
                   |
                   v
-            Scribbles Board
-             Read-only View
+             Scribbles Board
+              Read-only View
 ```
 
-The API owns MLflow run creation, metric forwarding, and lifecycle synchronization.
+The API owns MLflow run creation, parameter, metric, and dataset synchronization, and lifecycle synchronization.
+
+Workers never communicate directly with MLflow. They report execution data to the Scribbles API, which persists it in PostgreSQL before the background synchronization process forwards it to MLflow.
+
+The background synchronization loop runs independently of job scheduling and worker execution. MLflow connectivity or synchronization failures do not block workers from claiming or executing jobs.
 
 The Board uses MLflow as a read-only data source for experiment information. It does not own or modify the experiment lifecycle.
 
@@ -687,6 +691,22 @@ This makes it possible to identify where an experiment ran and which execution e
 
 One MLflow run represents one logical Scribbles job. Retry attempts reuse the associated run rather than creating a separate experiment run for every attempt.
 
+## Parameter Synchronization
+
+Job configuration parameters are synchronized from PostgreSQL to the associated MLflow run.
+
+The synchronization process:
+
+1. Reads jobs with pending MLflow parameter synchronization.
+2. Converts supported scalar configuration values into MLflow parameters.
+3. Sends the parameters to the associated MLflow run.
+4. Marks the job's parameters as synchronized only after successful delivery.
+5. Retries failed synchronization during subsequent iterations.
+
+The workload type discriminator is not logged as a training parameter because it is already represented by the Scribbles job metadata tags.
+
+For the MNIST MLP workload, configuration values such as epochs, batch size, learning rate, hidden-layer size, and seed can be inspected alongside the run's metrics.
+
 ## Metric Synchronization
 
 Training workers submit metrics through the existing Scribbles worker metrics API.
@@ -701,11 +721,52 @@ The synchronization process:
 4. Marks metrics as synchronized after successful delivery.
 5. Retries failed synchronization during subsequent iterations.
 
-The background loop runs independently of job scheduling and execution.
+Metrics are logged with their corresponding training steps, allowing experiment progression to be inspected through MLflow.
 
-MLflow connectivity or synchronization failures do not block worker execution or the PostgreSQL job lifecycle.
+The current MNIST MLP workload reports:
+
+| Metric | Description |
+|---|---|
+| `loss` | Training loss |
+| `accuracy` | Training accuracy |
+| `loss_test` | Test loss |
+| `accuracy_test` | Test accuracy |
 
 The synchronization process uses best-effort delivery. Because MLflow metric logging does not provide an idempotency key, a crash after MLflow accepts a batch but before PostgreSQL records the acknowledgement can result in duplicate metric history.
+
+## Dataset Provenance
+
+Scribbles records the datasets used by a workload and associates them with the corresponding MLflow run.
+
+Workers report dataset metadata through the Scribbles API. The API validates and persists each dataset record in PostgreSQL before the background synchronization loop forwards it to MLflow.
+
+The current MNIST workload reports separate dataset inputs for:
+
+- **Training:** the MNIST training images and labels.
+- **Evaluation:** the MNIST test images and labels.
+
+Each dataset record includes:
+
+| Field | Description |
+|---|---|
+| `name` | Dataset name |
+| `digest` | SHA256 fingerprint of the canonical dataset manifest |
+| `source_type` | Dataset source type |
+| `source` | Source location metadata |
+| `schema` | Feature and target shape and dtype metadata |
+| `profile` | Dataset profile, including example and feature counts |
+| `context` | `training` or `evaluation` |
+| `files` | Source filenames and their individual SHA256 hashes |
+
+The worker calculates SHA256 hashes for the source files and builds a deterministic dataset fingerprint from the manifest.
+
+PostgreSQL retains the full 64-character SHA256 digest. MLflow's dataset digest field has a shorter maximum length, so the integration sends a 36-character digest prefix to that field and preserves the complete SHA256 value in the custom `scribbles.dataset.sha256` input tag.
+
+This keeps the full dataset fingerprint available for provenance checks while remaining compatible with MLflow's digest length constraint.
+
+Dataset records are uniquely associated with a job, dataset name, digest, and context. Successful synchronization is acknowledged in PostgreSQL. Failed synchronization leaves the records pending for a later retry.
+
+The current integration tracks dataset identity and provenance metadata. It does not yet upload the dataset files themselves to Silo or MLflow artifact storage.
 
 ## Job Lifecycle Synchronization
 
@@ -720,26 +781,23 @@ Scribbles job states are mapped to corresponding MLflow run statuses.
 
 Retryable failures that return a job to `QUEUED` keep the same MLflow run active.
 
-Terminal status synchronization waits until pending metrics for the job have been successfully forwarded.
+Terminal status synchronization waits until pending parameters, metrics, and dataset records for the job have been successfully forwarded.
 
-This ensures the MLflow run is not marked finished while its submitted metrics are still waiting for synchronization.
+This ensures the MLflow run is not marked finished while submitted experiment data is still waiting for synchronization.
 
-## Current MLflow Metrics
+## Background Synchronization and Reliability
 
-The MNIST MLP workload reports:
+Parameter, metric, dataset, and terminal run-status synchronization are handled by a background loop in the Scribbles API.
 
-| Metric | Description |
-|---|---|
-| `loss` | Training loss |
-| `accuracy` | Training accuracy |
-| `loss_test` | Test loss |
-| `accuracy_test` | Test accuracy |
+The loop retries pending records in subsequent iterations when MLflow is unavailable or a request fails. Successful synchronization is acknowledged in PostgreSQL so already-synchronized records are not needlessly resubmitted.
 
-Metrics are logged with their corresponding training steps, allowing experiment progression to be inspected through MLflow.
+PostgreSQL remains the source of truth throughout this process. MLflow is a downstream tracking system and is not required for workers to claim or execute jobs.
+
+Delivery is best effort and acknowledgement-based. For operations where MLflow does not provide an idempotency key, a crash after MLflow accepts data but before PostgreSQL records the acknowledgement can result in duplicate history.
 
 ## Validated Integration
 
-The MLflow integration has completed an end-to-end validation using a fresh MNIST MLP job.
+The MLflow integration has completed production end-to-end validation.
 
 | Integration step | Result |
 |---|---|
@@ -747,21 +805,26 @@ The MLflow integration has completed an end-to-end validation using a fresh MNIS
 | Run creation on worker claim | Validated |
 | Scribbles job/run association | Validated |
 | Worker and execution metadata tags | Validated |
+| Job configuration parameter synchronization | Validated |
 | Metric persistence in PostgreSQL | Validated |
 | Background metric synchronization | Validated |
 | Metric synchronization acknowledgement | Validated |
+| Training dataset reporting | Validated |
+| Evaluation dataset reporting | Validated |
+| Full SHA256 provenance retained in PostgreSQL | Validated |
+| Full SHA256 provenance attached to MLflow input tag | Validated |
+| Dataset synchronization acknowledgement | Validated |
 | Terminal status synchronization | Validated |
 | Final MLflow status `FINISHED` | Validated |
 
-One completed validation run successfully synchronized all eight metric points across the four MNIST metrics.
+Production dataset synchronization has been verified across multiple MNIST jobs. Both training and evaluation dataset records were successfully synchronized, and their full 64-character SHA256 fingerprints remained stored in PostgreSQL.
 
 ## Current Limitations and Next Steps
 
-The current integration focuses on run creation, execution metadata, metrics, and lifecycle synchronization.
+The core run, parameter, metric, dataset-provenance, and lifecycle synchronization paths are implemented and deployed.
 
 The following capabilities remain future work:
 
-- Logging training hyperparameters as MLflow parameters.
 - Model and checkpoint artifact uploads.
 - Artifact management through Silo.
 - Model versioning and registration.
@@ -1171,7 +1234,7 @@ The roadmap distinguishes completed foundations from ongoing integration work.
 | 7 | PyTorch CUDA pull-worker training | Validated |
 | 8 | Cross-hardware MNIST execution | Validated |
 | 9 | Scribbles Board | Deployed; integration ongoing |
-| 10 | MLflow experiment tracking | Deployed; run, metric and lifecycle sync validated |
+| 10 | MLflow experiment tracking | Deployed; run, parameter, metric, dataset and lifecycle sync validated |
 | 11 | Silo object storage | Deployed; artifact lifecycle ongoing |
 | 12 | Prometheus and Grafana monitoring | Deployed |
 | 13 | Loki application log integration | In progress |
@@ -1185,8 +1248,7 @@ The roadmap distinguishes completed foundations from ongoing integration work.
 - Submit experiments through Scribbles Board.
 - Validate scheduling and worker selection.
 - Verify GPU and CPU execution.
-- Verify MLflow run creation and metric synchronization.
-- Add training hyperparameter logging to MLflow.
+- Verify MLflow run creation, parameter, metric, dataset, and lifecycle synchronization.
 - Integrate artifact uploads into Silo.
 - Connect centralized logs through Loki.
 - Display experiment metrics and execution information in the Board.
@@ -1292,7 +1354,11 @@ The platform currently includes:
 - PostgreSQL-backed metric persistence.
 - Automatic MLflow run creation for claimed pull-worker jobs.
 - MLflow worker and execution metadata tagging.
+- PostgreSQL-to-MLflow parameter synchronization.
 - Background PostgreSQL-to-MLflow metric synchronization.
+- Worker-reported training and evaluation dataset provenance.
+- Full SHA256 dataset fingerprints retained in PostgreSQL and MLflow input tags.
+- Background dataset synchronization with acknowledgement and retry.
 - MLflow terminal run status synchronization.
 - Prometheus and Grafana infrastructure monitoring.
 - Silo object storage infrastructure.
@@ -1303,7 +1369,7 @@ The platform has successfully validated the same MNIST MLP workload across four 
 
 All four environments have completed end-to-end training runs through the shared HTTP pull-worker protocol, with epoch-level training and test metrics persisted in PostgreSQL.
 
-The MLflow integration has also completed an end-to-end validation. A fresh training job created an associated MLflow run, recorded execution metadata, synchronized all eight metric points, and successfully transitioned the run to `FINISHED`.
+The MLflow integration has completed production validation for run creation, execution metadata, parameter synchronization, metric synchronization, training and evaluation dataset provenance, and terminal run status synchronization. Dataset records for multiple MNIST jobs have been acknowledged by MLflow while retaining their full SHA256 fingerprints in PostgreSQL and custom MLflow input tags.
 
 The next major milestone is integrating these components into one complete experiment lifecycle.
 
