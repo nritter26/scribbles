@@ -62,15 +62,17 @@ def run_job(
     if accelerator == "cuda":
         script = PYTORCH_TRAINERS.get(trainer_type)
 
-    if script is None:
-        raise ValueError(f"trainer {trainer_type} does not support CUDA")
+        if script is None:
+            raise ValueError(f"trainer {trainer_type} does not support CUDA")
 
         config = {**config, "device": "cuda"}
     else:
         script = TRAINERS.get(trainer_type)
 
     if script is None:
-        raise ValueError(f"unknown trainer: {trainer_type}")
+        raise ValueError(
+            f"trainer {trainer_type} does not support {accelerator}"
+    )
 
     proc = subprocess.Popen(
         [sys.executable, str(script)],
