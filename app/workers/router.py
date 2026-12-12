@@ -26,6 +26,7 @@ from app.workers.schemas import (
     WorkerCapacityResponse,
     WorkerHeartbeat
 )
+from app.integrations.mlflow import MLflowClient, MLflowError
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +52,68 @@ def _owned_job(conn, worker_id: str, job_id: int):
     if job["worker_id"] != worker_id:
         raise HTTPException(status_code=409, detail="job belongs to another worker")
     return job
+
+
+def _ensure_mlflow_run(conn, job: dict):
+    if job.get("mlflow_run_id"):
+        return job["mlflow_run_id"]
+
+    client = MLflowClient()
+
+    if not client.enabled:
+        return None
+
+    try:
+        experiment_id = client.get_or_create_experiment("Scribbles")
+
+        worker = workers_repo.get_worker(conn, job["worker_id"])
+
+        config = job.get("config") or {}
+        requirements = job.get("requirements") or {}
+
+        tags = {
+            "scribbles.job_id": job["job_id"],
+            "scribbles.job_type": config.get("type", "unknown"),
+            "scribbles.worker_id": job["worker_id"],
+            "scribbles.execution_target": job.get(
+                "execution_target", "worker"
+            ),
+            "scribbles.attempt": job.get("attempt", 1),
+        }
+
+        if worker:
+            tags.update({
+                "scribbles.platform": worker["platform"],
+                "scribbles.architecture": worker["architecture"],
+                "scribbles.runtime": worker["runtime"],
+            })
+
+        if requirements.get("accelerator"):
+            tags["scribbles.accelerator"] = requirements["accelerator"]
+
+        run_id = client.create_run(
+            experiment_id=experiment_id,
+            run_name=f"job-{job['job_id']}-{config.get('type', 'unknown')}",
+            tags=tags,
+        )
+
+        saved = jobs_repo.save_mlflow_run_id(
+            conn,
+            job["job_id"],
+            run_id,
+        )
+
+        conn.commit()
+
+        return saved["mlflow_run_id"]
+
+    except Exception:
+        conn.rollback()
+        logger.exception(
+            "job %s: could not create MLflow run; job execution continues",
+            job["job_id"],
+        )
+        return None
 
 
 @router.post("/register", response_model=WorkerResponse)
@@ -106,11 +169,22 @@ def heartbeat(
 )
 def claim(worker_id: str, conn=Depends(get_conn)):
     if workers_repo.touch_worker(conn, worker_id) is None:
-        raise HTTPException(status_code=404, detail="unknown worker, register first")
+        raise HTTPException(
+            status_code=404,
+            detail="unknown worker, register first",
+        )
+
     job = workers_repo.claim_job_for_worker(conn, worker_id)
     conn.commit()
+
     if job is None:
         return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+    run_id = _ensure_mlflow_run(conn, job)
+
+    if run_id:
+        job = jobs_repo.get_job(conn, job["job_id"])
+
     return job
 
 

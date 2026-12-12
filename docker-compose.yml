@@ -48,6 +48,7 @@ services:
       DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
       WORKER_TOKEN: ${WORKER_TOKEN:?Set WORKER_TOKEN in Portainer}
       ENABLE_K8S_CONTROLLER: "0"
+      MLFLOW_URL: ${MLFLOW_URL:?Set MLFLOW_URL in Portainer}
     ports:
       - "8181:8000"
     networks:

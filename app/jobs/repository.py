@@ -34,6 +34,19 @@ def get_job(conn, job_id: int):
     ).fetchone()
 
 
+def save_mlflow_run_id(conn, job_id: int, run_id: str):
+    return conn.execute(
+        """
+        UPDATE jobs
+        SET mlflow_run_id = COALESCE(mlflow_run_id, %s),
+            updated_at = NOW()
+        WHERE job_id = %s
+        RETURNING mlflow_run_id
+        """,
+        (run_id, job_id),
+    ).fetchone()
+
+
 def list_jobs(
     conn,
     status: str | None = None,
