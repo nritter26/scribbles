@@ -1,22 +1,23 @@
-![Github Banner](./docs/banner.png)
+![GitHub Banner](./docs/banner.png)
 
-# Mallard Cloud
+# Scribbles Cloud
 
 **A self-hosted heterogeneous compute platform.**
 
-Mallard Cloud is an experimental compute orchestration platform designed to bring together different machines, architectures, and execution environments under one control plane.
+Scribbles Cloud is an experimental compute orchestration platform designed to bring together different machines, architectures, and execution environments under one control plane.
 
 It combines Kubernetes-based job execution with lightweight HTTP pull workers, allowing workloads to run across GPU servers, CPU machines, mini PCs, and edge devices such as Android phones.
 
-The goal is to build a private, AWS-inspired compute platform while learning and implementing the infrastructure behind distributed computing: scheduling, worker coordination, resource management, fault tolerance, and observability.
+The goal is to build a private, AWS-inspired compute platform while learning and implementing the infrastructure behind distributed computing: scheduling, worker coordination, resource management, fault tolerance, observability, and experiment management.
 
 > One platform. Different machines. Shared compute.
 
 ---
 
-# The Lord of the Nodes Book I: The Fellowship of the Nodes
+# The Lord of the Nodes
+## Book I: The Fellowship of the Nodes
 
-An account of the First Age of Mallard Cloud
+*An account of the First Age of Scribbles Cloud.*
 
 It began with the forging of the Great Nodes.
 
@@ -56,77 +57,112 @@ And into this Master Node was poured the power of PostgreSQL, the wisdom of Fast
 
 **ONE NODE TO RULE THEM ALL.**
 
-🦆 The Mallard Cloud Chronicles — Book I: The Fellowship of the Nodes
+🦆 The Scribbles Cloud Chronicles — Book I: The Fellowship of the Nodes
 
-## Overview
+---
 
-Mallard Cloud separates workload orchestration from workload execution.
+# Overview
+
+Scribbles Cloud separates workload orchestration from workload execution.
 
 The control plane manages jobs, workers, assignments, execution state, and metrics. Compute nodes execute workloads using whichever execution environment is appropriate for their hardware.
 
-There are currently two execution paths:
+The platform currently provides two execution models:
 
 - **Kubernetes push execution** — The control plane dispatches jobs to Kubernetes, where containers execute on cluster nodes.
 - **HTTP pull execution** — Independent workers connect to the API, claim compatible jobs, execute them locally, and report their results.
 
-Both paths use a shared PostgreSQL-backed job queue.
+Both execution models share a PostgreSQL-backed job management system.
 
 Workers do not need Kubernetes, Docker, or even Linux to participate in the platform.
 
-Mallard Cloud supports capability-aware scheduling and resource admission. Workers advertise supported workload types, execution accelerators, total and available system memory, GPU inventory and VRAM, platform, architecture, and per-worker concurrency limits.
+Scribbles Cloud supports capability-aware scheduling and resource admission. Workers advertise supported workload types, execution accelerators, total and available system memory, GPU inventory and VRAM, platform, architecture, and concurrency limits.
 
-The scheduler uses this information to determine whether a worker is eligible to claim a job.
+The scheduler uses this information to determine whether a worker is eligible to execute a job.
 
-The platform also exposes worker capacity information, making it possible to inspect current job slots, reported resources, and memory reservations.
+## The Scribbles Ecosystem
 
-## Architecture
+Scribbles has evolved beyond its original job orchestration service into a collection of independent components.
+
+| Component | Responsibility | Status |
+|---|---|---|
+| Scribbles Cloud | Job orchestration and compute control plane | Operational |
+| Scribbles Workers | Distributed workload execution | Operational |
+| Scribbles Board | Experiment management and platform interface | Deployed |
+| MLflow | Experiment tracking and model management | Deployed |
+| Silo | S3-compatible object storage | Deployed |
+| Prometheus | Metrics collection | Deployed |
+| Grafana | Infrastructure dashboards | Deployed |
+| Loki | Centralized log aggregation | Deployed; integration ongoing |
+| Scribbles Intelligence | Training analysis and reporting | Architecture established |
+| ntfy | Operational notifications | Deployed |
+| Telegram | Intelligence report delivery | Planned integration |
+
+Each component has a distinct responsibility.
+
+Scribbles Cloud owns job execution and scheduling. Scribbles Board provides the experiment management interface. MLflow tracks experiments, while Silo provides object storage.
+
+Scribbles Intelligence operates independently as a read-only analysis service.
+
+---
+
+# Architecture
 
 ```text
-                    ┌─────────────────────────┐
-                    │       Mallard Cloud     │
-                    │                         │
-                    │       FastAPI API       │
-                    │                         │
-                    │  Job Management         │
-                    │  Worker Registry        │
-                    │  Capability Matching    │
-                    │  Authentication         │
-                    │  Capacity Inspection    │
-                    │  Metrics API            │
-                    └────────────┬────────────┘
-                                 │
-                    ┌────────────▼────────────┐
-                    │       PostgreSQL        │
-                    │                         │
-                    │  Jobs                   │
-                    │  Workers                │
-                    │  Capabilities           │
-                    │  Scheduling State       │
-                    │  Metrics                │
-                    └────────────┬────────────┘
-                                 │
-                 ┌───────────────┴────────────────┐
-                 │                                │
-        ┌────────▼────────┐              ┌────────▼────────┐
-        │  Kubernetes     │              │  Pull Workers   │
-        │  Dispatcher     │              │                 │
-        │  & Reconciler   │              │  HTTP Polling    │
-        └────────┬────────┘              │  Heartbeats      │
-                 │                       │  Capability      │
-        ┌────────▼────────┐              │  Matching        │
-        │ Kubernetes Job  │              │  Round-Robin     │
-        │                 │              │  Scheduling      │
-        │ GPU / CPU       │              └────────┬────────┘
-        │ Containers      │                       │
-        └─────────────────┘              ┌────────▼────────┐
-                                         │ Local Execution │
-                                         │                 │
-                                         │ CPU / GPU       │
-                                         │ Edge Devices    │
-                                         └─────────────────┘
+                       Scribbles Ecosystem
+                               |
+              ┌────────────────┴────────────────┐
+              |                                 |
+      Scribbles Cloud                    Scribbles Board
+        Control Plane                   Experiment Interface
+              |                                 |
+       ┌──────┴──────┐                  ┌───────┴────────┐
+       |             |                  |                |
+    FastAPI      PostgreSQL          MLflow           Silo
+       |             |             Experiments      Artifacts
+       |             |
+       ├─────────────┤
+       |             |
+ Kubernetes      Pull Workers
+ Dispatcher      HTTP Polling
+       |             |
+       v             v
+ Kubernetes      Local Execution
+ Jobs            CPU / GPU / Edge
+       |
+       v
+  Compute Fleet
+
+              Observability Layer
+                       |
+          ┌────────────┼────────────┐
+          |            |            |
+      Prometheus     Grafana       Loki
+          |
+      Infrastructure
+        Metrics
+
+              Intelligence Layer
+                       |
+             Scribbles Intelligence
+                  (Go Service)
+                       |
+              ┌────────┼────────┐
+              |        |        |
+           Scribbles  MLflow  Prometheus
+              API
+                       |
+               Statistics Engine
+                       |
+                Structured Report
+                       |
+                 Local LLM
+                  llama-swap
+                       |
+                   Telegram
 ```
 
-### Technology stack
+## Technology Stack
 
 | Component | Technology |
 |---|---|
@@ -137,26 +173,34 @@ The platform also exposes worker capacity information, making it possible to ins
 | Worker communication | HTTP / REST |
 | GPU workloads | NVIDIA, PyTorch |
 | CPU workloads | Python, NumPy |
+| Board interface | Go / HTMX |
+| Intelligence service | Go |
+| Local LLM inference | llama-swap |
 | Monitoring | Prometheus |
 | Dashboards | Grafana |
+| Logging | Loki |
 | Notifications | Alertmanager, ntfy |
+| Intelligence delivery | Telegram |
 | Experiment tracking | MLflow |
 | Object storage | Silo (S3-compatible) |
+| Backup | Litestream |
 | Future native worker | Go |
 
-## Execution Models
+---
 
-### 1. Kubernetes Push Execution
+# Execution Models
+
+## 1. Kubernetes Push Execution
 
 The Kubernetes controller claims eligible jobs from PostgreSQL and creates Kubernetes Jobs.
 
-The reconciler monitors execution and updates the job state when workloads finish or fail.
+The reconciler monitors execution and updates job states when workloads finish or fail.
 
 This execution path is intended for containerized workloads, particularly GPU training.
 
-### 2. HTTP Pull Workers
+## 2. HTTP Pull Workers
 
-Pull workers independently connect to the Mallard Cloud API.
+Pull workers independently connect to the Scribbles Cloud API.
 
 A worker:
 
@@ -172,25 +216,23 @@ Workers do not require inbound network connectivity. They only need to reach the
 
 This makes the protocol suitable for heterogeneous and edge devices.
 
-### Capability-Aware Scheduling
+## Capability-Aware Scheduling
 
 Workers advertise their capabilities during registration.
 
 The scheduler uses this information to determine whether a worker can execute a particular job.
 
-The current worker capability and resource model includes:
-
 | Capability | Description |
 |---|---|
-| `job_types` | Workload types supported by the worker |
+| `job_types` | Supported workload types |
 | `accelerators` | Supported execution accelerators, such as CPU or CUDA |
-| `memory_mb` | Total system memory reported by the worker |
+| `memory_mb` | Total system memory |
 | `platform` | Operating system |
 | `architecture` | CPU architecture |
-| `available_memory_mb` | Currently available system memory, refreshed through worker resource reports |
-| `max_concurrent_jobs` | Maximum number of jobs the worker may execute simultaneously |
+| `available_memory_mb` | Currently available system memory |
+| `max_concurrent_jobs` | Maximum concurrent workload count |
 | GPU inventory | GPU model and VRAM information |
-| GPU available VRAM | Currently available VRAM reported by the worker |
+| GPU available VRAM | Currently available VRAM |
 
 Jobs can specify execution requirements, including:
 
@@ -202,11 +244,9 @@ Jobs can specify execution requirements, including:
 
 A worker can only claim a job when its advertised capabilities and current resource availability satisfy the job requirements.
 
-For example, a CPU-only worker cannot claim a CUDA-required job, even if it has an NVIDIA GPU physically installed.
+Hardware inventory and executable capabilities are deliberately separate. A physically installed GPU is not considered available for workload execution until the worker advertises a compatible execution backend.
 
-Hardware inventory and executable capabilities are deliberately separate. A GPU is not considered available for workload execution until the worker advertises a compatible execution backend.
-
-The scheduler supports:
+### Scheduling Features
 
 - Capability matching by workload type.
 - CPU and CUDA accelerator matching.
@@ -215,8 +255,10 @@ The scheduler supports:
 - RAM-aware admission.
 - GPU VRAM-aware admission.
 - Per-worker round-robin workload scheduling.
+- FIFO ordering within workload types.
+- Resource reservation tracking.
 
-#### Round-Robin Workload Scheduling
+### Round-Robin Workload Scheduling
 
 Workers supporting multiple workload types use a per-worker scheduling cursor to rotate between supported workload types.
 
@@ -224,30 +266,32 @@ The scheduling behavior is:
 
 1. A worker's first claim preserves global FIFO ordering.
 2. After a successful claim, the worker records the claimed workload type.
-3. Subsequent claims prioritize the next supported workload type in the worker's capability list.
+3. Subsequent claims prioritize the next supported workload type.
 4. Workload types without eligible queued jobs are skipped.
 5. Scheduling wraps around to the beginning of the supported workload list.
 6. FIFO ordering is preserved within each workload type.
 
 The scheduling cursor advances only after a successful claim.
 
-This helps prevent workers supporting multiple workloads from repeatedly favoring one workload type while other supported workloads remain queued.
-
-#### Resource-Aware Admission
+### Resource-Aware Admission
 
 RAM admission checks total system memory and recently reported available memory.
 
-The scheduler also accounts for memory reservations from jobs assigned since the latest resource report. This prevents concurrent claims from repeatedly consuming the same reported free-memory capacity.
+The scheduler also accounts for memory reservations from jobs assigned since the latest resource report.
 
 GPU VRAM admission similarly accounts for existing job reservations.
 
 These checks are admission estimates based on reported resources and declared job requirements, not hard runtime memory limits.
 
-Concurrent claims from the same worker are serialized through database locking. This protects per-worker concurrency limits, scheduling state, and resource reservations when multiple claim requests arrive simultaneously.
+Concurrent claims from the same worker are serialized through database locking to protect concurrency limits, scheduling state, and resource reservations.
 
-#### Worker Capacity Inspection
+### Worker Capacity Inspection
 
-Mallard Cloud provides a capacity endpoint for inspecting a worker's current scheduling capacity.
+Scribbles Cloud provides an endpoint for inspecting a worker's current scheduling capacity.
+
+```http
+GET /workers/laptop-test/capacity
+```
 
 The endpoint reports:
 
@@ -263,40 +307,38 @@ The endpoint reports:
 - Reserved and schedulable VRAM.
 - Supported workload types and accelerators.
 
-For example:
+This provides visibility into scheduler admission calculations without requiring direct access to the worker.
 
-```http
-GET /workers/laptop-test/capacity
-```
+---
 
-The capacity information distinguishes between resources reported by the worker and resources reserved by jobs assigned since its latest resource report.
+# Job Lifecycle
 
-This provides visibility into the scheduler's admission calculations without requiring access to the worker itself.
-
-## Job Lifecycle
-
-Mallard Cloud uses a shared job lifecycle:
+Scribbles Cloud uses a shared job lifecycle.
 
 ```text
-QUEUED
-   │
-   ├── Kubernetes Dispatcher
-   │
-   └── Compatible Pull Worker
-          │
-          ▼
-        RUNNING
-          │
-        ┌──┴───────────┐
-        │              │
-        ▼              ▼
-    SUCCEEDED        FAILED
-                      │
-                      ▼
-                   Retry Check
-                    /       \
-                   /         \
-              QUEUED        FAILED
+                  QUEUED
+                     |
+          ┌──────────┴──────────┐
+          |                     |
+   Kubernetes Dispatcher   Pull Worker
+          |                     |
+          v                     v
+      SUBMITTING             RUNNING
+          |                     |
+          v                     |
+       RUNNING                  |
+          |                     |
+          └──────────┬──────────┘
+                     |
+              ┌──────┴──────┐
+              |             |
+              v             v
+          SUCCEEDED       FAILED
+                            |
+                        Retry Check
+                         /       \
+                        v         v
+                     QUEUED     FAILED
 ```
 
 Available states:
@@ -308,22 +350,24 @@ Available states:
 - `FAILED`
 - `CANCELLED`
 
-Kubernetes jobs use `SUBMITTING` while the controller creates their execution resources. Pull workers transition directly from `QUEUED` to `RUNNING`.
+Kubernetes jobs use `SUBMITTING` while the controller creates their execution resources.
 
-### Reliability
+Pull workers transition directly from `QUEUED` to `RUNNING`.
 
-The platform includes several mechanisms to handle failures:
+## Reliability
+
+The platform includes:
 
 - Atomic job claiming using PostgreSQL `FOR UPDATE SKIP LOCKED`.
 - Concurrent job execution with configurable per-worker limits.
 - Execution-target filtering.
 - Capability-aware worker scheduling.
-- Per-worker round-robin workload scheduling.
+- Per-worker round-robin scheduling.
 - FIFO ordering within workload types.
-- RAM-aware worker admission and memory reservations.
+- RAM-aware worker admission and reservations.
 - GPU VRAM-aware admission and reservations.
-- Per-worker claim serialization to protect concurrency and resource limits.
-- Prevention of duplicate job claims under concurrent requests.
+- Per-worker claim serialization.
+- Duplicate job claim prevention.
 - Idempotent Kubernetes job submission and recovery.
 - Worker heartbeat monitoring.
 - Automatic recovery of jobs assigned to disconnected workers.
@@ -333,78 +377,70 @@ The platform includes several mechanisms to handle failures:
 - Job cancellation.
 - Subprocess termination when a worker receives a cancellation request.
 
-The retry delay follows:
+Retry delay:
 
 ```text
 delay = min(30 * 2^(attempt - 1), 600)
 ```
 
-Both infrastructure failures and worker-reported workload failures follow the retry policy. Cancellation is terminal and does not trigger a retry.
+Both infrastructure failures and worker-reported workload failures follow the retry policy.
 
-Jobs that have no currently compatible worker remain queued until an eligible worker becomes available or the job is otherwise handled.
+Cancellation is terminal and does not trigger a retry.
 
-## Worker Protocol
+Jobs without a currently compatible worker remain queued until an eligible worker becomes available or the job is otherwise handled.
+
+---
+
+# Worker Protocol
 
 Workers communicate with the API through authenticated HTTP endpoints.
 
 | Method | Endpoint | Purpose |
 |---|---|---|
-| POST | `/workers/register` | Register a worker and advertise capabilities |
+| POST | `/workers/register` | Register worker and capabilities |
 | POST | `/workers/{worker_id}/heartbeat` | Send heartbeat |
-| POST | `/workers/{worker_id}/claim` | Claim a compatible available job |
+| POST | `/workers/{worker_id}/claim` | Claim compatible job |
 | GET | `/workers/{worker_id}/jobs/{job_id}/status` | Check job status |
 | POST | `/workers/{worker_id}/jobs/{job_id}/metrics` | Submit metrics |
 | POST | `/workers/{worker_id}/jobs/{job_id}/complete` | Report success |
 | POST | `/workers/{worker_id}/jobs/{job_id}/fail` | Report failure |
-| GET | `/workers` | List registered workers |
-| GET | `/workers/{worker_id}` | Inspect a worker |
-| GET | `/workers/{worker_id}/jobs` | List a worker's jobs |
-| GET | `/workers/{worker_id}/capacity` | Inspect worker capacity and resource reservations |
+| GET | `/workers` | List workers |
+| GET | `/workers/{worker_id}` | Inspect worker |
+| GET | `/workers/{worker_id}/jobs` | List worker jobs |
+| GET | `/workers/{worker_id}/capacity` | Inspect worker capacity |
 
 Worker authentication currently uses a shared bearer token configured through `WORKER_TOKEN`.
 
-Registration stores worker information, including:
-
-- Worker ID.
-- Platform and architecture.
-- Runtime and agent version.
-- Supported job types.
-- Execution accelerators.
-- Total system memory and currently available system memory.
-- Per-worker maximum concurrent jobs.
-- Hardware inventory.
-- Additional metadata.
-
-The worker registry tracks online and offline status using worker heartbeats.
-
 Individual worker credentials and credential revocation are planned.
 
-## Workloads
+---
 
-Mallard Cloud is being developed with machine learning workloads as its first major use case.
+# Workloads
 
-### Currently implemented
+Scribbles Cloud is being developed with machine learning workloads as its first major use case.
+
+## Currently Implemented
 
 | Workload | Description | Status |
 |---|---|---|
-| `fake` | Synthetic workload for testing the worker protocol and metrics | Implemented |
+| `fake` | Synthetic workload for protocol and metrics testing | Implemented |
 | `gpu_demo` | PyTorch GPU demonstration workload | Implemented |
-| `mnist_mlp` | MNIST multilayer perceptron training through pull workers, using NumPy on CPU or PyTorch on CUDA | Implemented; CPU and CUDA validated end-to-end |
+| `mnist_mlp` | MNIST multilayer perceptron training | Implemented and validated |
 
-The `fake` workload is available through the pull-worker execution path. The `gpu_demo` workload currently uses Kubernetes execution.
+## MNIST MLP Training
 
-### MNIST MLP Training
+The MNIST MLP workload is implemented in the Python pull worker with two execution backends:
 
-A real MNIST MLP training workload is implemented in the Python pull worker with two execution backends:
+- **NumPy:** CPU workers, including lightweight environments such as Android / Termux.
+- **PyTorch:** Compatible NVIDIA CUDA workers.
 
-- **NumPy** for CPU workers, including lightweight environments such as Android / Termux.
-- **PyTorch** for compatible NVIDIA CUDA workers.
+The worker selects its backend using the job's `requirements.accelerator` value.
 
-The worker selects the backend using the job's `requirements.accelerator` value. CUDA jobs require an available PyTorch CUDA runtime; they do not silently fall back to CPU execution.
+CUDA jobs require an available PyTorch CUDA runtime. They do not silently fall back to CPU execution.
 
-PyTorch is installed separately in GPU-worker environments rather than included in the common worker dependencies. This keeps the default worker lightweight for CPU-only and Android / Termux deployments.
+PyTorch is installed separately in GPU-worker environments rather than included in the common worker dependencies. This keeps the default worker lightweight for CPU-only and Android deployments.
 
-The shared workload supports:
+The workload supports:
 
 - MNIST dataset loading.
 - Configurable MLP hidden-layer size.
@@ -414,9 +450,20 @@ The shared workload supports:
 - Training and test accuracy.
 - Epoch-level metric reporting through the existing metrics API.
 
-The first production training run completed successfully on `mallard-i7-mpc` using CPU-only NumPy execution. A subsequent end-to-end CUDA run completed successfully on `mallardhub` using its NVIDIA GTX 1060 3GB. The same integrated NumPy workload has also completed successfully on the Mate 20 Pro through the Android pull worker.
+## Cross-Hardware Validation
 
-**Production validation — Job 2**
+The same MNIST MLP workload has completed end-to-end validation across four execution environments.
+
+| Environment | Hardware | Backend | Status |
+|---|---|---|---|
+| Linux CPU | `mallard-i7-mpc` | NumPy | Validated |
+| NVIDIA GPU | GTX 1060 3GB | PyTorch CUDA | Validated |
+| NVIDIA GPU | GTX 1650 SUPER 4GB | PyTorch CUDA | Validated |
+| Android | Huawei Mate 20 Pro | NumPy / Termux | Validated |
+
+All four environments successfully reported epoch-level training and test metrics through the shared API, with metrics persisted in PostgreSQL.
+
+### CPU Validation — Job 2
 
 | Setting | Value |
 |---|---|
@@ -440,19 +487,14 @@ Training results:
 | Test loss | 1.5643 | 1.0860 |
 | Test accuracy | 67.69% | 78.90% |
 
-All eight epoch-level metrics were successfully persisted in PostgreSQL.
+All eight epoch-level metrics were persisted in PostgreSQL.
 
-This validates the end-to-end CPU pull-worker training workflow, including job submission, scheduling, dataset loading, model execution, metric reporting, and persistence.
-
-These results are an initial functional validation, not a hardware performance benchmark.
-
-**CUDA validation — Job 7**
+### CUDA Validation — GTX 1060 3GB
 
 | Setting | Value |
 |---|---|
 | Execution path | HTTP pull worker |
 | Worker | `mallardhub-gpu` |
-| Hardware | NVIDIA GeForce GTX 1060 3GB |
 | Backend | Python / PyTorch |
 | Accelerator | CUDA |
 | Minimum requested VRAM | 512 MB |
@@ -472,13 +514,34 @@ Training results:
 | Test loss | 1.6466 | 1.1706 |
 | Test accuracy | 65.16% | 76.88% |
 
-All eight epoch-level metrics were successfully persisted through the existing worker metrics API in PostgreSQL.
+This validates CUDA capability advertisement, accelerator-aware scheduling, VRAM requirement matching, GPU execution, and metric persistence.
 
-This validates CUDA capability advertisement, accelerator-aware scheduling, VRAM requirement matching, PyTorch execution on the GPU, and end-to-end metric persistence through the HTTP pull-worker path.
+### CUDA Validation — GTX 1650 SUPER 4GB
 
-The CPU and CUDA results are functional validations using the same workload configuration. They are not yet a controlled hardware performance comparison.
+| Setting | Value |
+|---|---|
+| Execution path | HTTP pull worker |
+| Worker | `mallard-server2` |
+| Hardware | NVIDIA GTX 1650 SUPER 4GB |
+| Backend | Python / PyTorch |
+| Accelerator | CUDA |
+| Epochs | 2 |
+| Final status | `SUCCEEDED` |
 
-**Android validation — Job 5**
+Training results:
+
+| Metric | Epoch 1 | Epoch 2 |
+|---|---:|---:|
+| Training loss | 1.4981 | 1.0587 |
+| Training accuracy | 69.69% | 78.59% |
+| Test loss | 1.4794 | 1.0312 |
+| Test accuracy | 71.58% | 80.63% |
+
+All eight epoch-level metrics were successfully persisted in PostgreSQL.
+
+Both NVIDIA GPU workers have now completed the same MNIST workload through independent pull-worker environments.
+
+### Android Validation — Job 5
 
 | Setting | Value |
 |---|---|
@@ -494,7 +557,7 @@ The CPU and CUDA results are functional validations using the same workload conf
 | Batch size | 64 |
 | Hidden size | 128 |
 | Learning rate | 0.001 |
-| Minimum requested system memory | 512 MB |
+| Minimum requested memory | 512 MB |
 | Execution duration | Approximately 62.17 seconds |
 | Final status | `SUCCEEDED` |
 | Attempts | 1 |
@@ -510,69 +573,160 @@ Training results:
 
 All eight epoch-level metrics were successfully reported through the worker metrics API and persisted in PostgreSQL.
 
-This validates the integrated Android pull-worker workflow: worker registration, capability-aware job assignment, local NumPy training through Termux, metric reporting, and job completion. The run demonstrates that an unrooted Android device can participate as a CPU edge worker without Kubernetes or Docker.
+This validates that an unrooted Android device can participate as a CPU edge worker without Kubernetes or Docker.
 
-These results are functional validation, not a controlled performance benchmark. Android resource usage and comparative performance still need to be measured systematically.
+These results are functional validations, not controlled hardware performance benchmarks.
 
-### Cross-Hardware MLP Training — Next Milestone
-
-The longer-term goal is to support the same training workload across different hardware and execution environments.
+### Cross-Hardware Training Fleet
 
 ![Fleet Worker](./docs/fleet.png)
 
-The intended execution paths are:
+The current validation matrix:
 
-| Worker type | Training backend | Validation status |
+| Worker | Hardware | Training backend |
 |---|---|---|
-| `mallardhub-gpu` — GTX 1060 3GB | PyTorch CUDA | Validated end-to-end |
-| Linux CPU worker (`mallard-i7-mpc`) | NumPy | Validated end-to-end |
-| NVIDIA GPU worker (`mallard-server2`) | PyTorch CUDA | Next validation target |
-| Android / Termux worker (`mallard-android-01`) | NumPy | Validated end-to-end |
+| `mallardhub-gpu` | GTX 1060 3GB | PyTorch CUDA |
+| `mallard-server2` | GTX 1650 SUPER 4GB | PyTorch CUDA |
+| `mallard-i7-mpc` | Intel i7 | NumPy |
+| `mallard-android-01` | Huawei Mate 20 Pro | NumPy |
 
-The next stages include:
+The next stages include comparative performance evaluation, artifact uploads, checkpoint support, and broader scheduling validation.
 
-- Validate CUDA execution on the second GPU worker (`mallard-server2`, GTX 1650).
-- Integrate and validate the NumPy MNIST trainer through the Android pull worker.
-- Compare execution time, training metrics, and resource usage across devices.
-- Model artifact uploads.
-- Checkpoint support.
-- Broader scheduling validation across compatible heterogeneous workers.
+---
 
-The NumPy CPU and PyTorch CUDA pull-worker implementations are working and have both been validated end-to-end. Android production worker integration and cross-device comparison remain open milestones.
+# Scribbles Board
 
-## Current Infrastructure
+**Status: Deployed.**
 
-Mallard Cloud is developed and tested on a self-hosted homelab environment.
+Scribbles Board is the experiment management interface for Scribbles Cloud.
 
-The current compute environment includes:
+It provides a dedicated interface for managing and inspecting training experiments rather than relying exclusively on external monitoring dashboards.
 
-| Node | Hardware | Intended role |
-|---|---|---|
-| `mallardhub` | Intel i7 + GTX 1060 3GB | Control plane, infrastructure, GPU training |
-| `mallard-server2` | Intel i3 Gen 10 + GTX 1650 Super 4GB | Kubernetes GPU training |
-| `mallard-server3` | Intel i7 + GTX 750 Ti 2GB | Experimental pull worker |
-| `mallard-i7-mpc` | Intel i7-1060NG7 | CPU pull worker |
-| `mallard-android-01` | Huawei Mate 20 Pro | Android edge worker |
+The Board is developed as a lightweight Go / HTMX application.
 
-The Android device runs Python through Termux without root access or container support.
+Its role is to provide a centralized interface for the experiment lifecycle.
 
-The integrated NumPy MNIST workload has been validated through the production HTTP pull-worker path on `mallard-android-01`. The device is a Huawei Mate 20 Pro (LYA-L29) running Android 10 on ARM64 (`aarch64`), with Python 3.14.10 and NumPy 2.5.5. It executes the workload using CPU-only NumPy; no NVIDIA GPU is present.
+The intended capabilities include:
 
-GPU resources must not be allocated to Kubernetes and independent pull-worker execution simultaneously. GPU scheduling across execution paths requires explicit resource ownership.
+- Platform overview.
+- Job and experiment visibility.
+- Training run inspection.
+- Experiment comparisons.
+- Worker and fleet visibility.
+- Training metrics visualization.
+- Artifact and checkpoint access.
+- Job operations.
 
-## Observability
+Scribbles Board is a separate application from the control plane. It does not replace the scheduler or directly execute workloads.
 
-Monitoring is an important part of the platform.
+You can say that the board is built on TOP of the API.
 
-The current infrastructure uses:
+The next development stage focuses on deeper integration with Prometheus, Loki, MLflow, and artifact storage.
 
-- **Prometheus** for metrics collection.
-- **Grafana** for dashboards.
-- **Alertmanager** for alert routing.
-- **MLflow** for experiment tracking.
-- **ntfy** for notifications.
+---
 
-Monitoring includes:
+# Scribbles Intelligence
+
+**Status: Architecture established; implementation ongoing.**
+
+Scribbles Intelligence is a separate, opt-in Go service designed to analyze Scribbles Cloud training activity and generate human-readable reports.
+
+Its purpose is to turn raw platform data into useful summaries.
+
+Rather than introducing another control plane, Intelligence operates as a read-only analysis layer.
+
+It collects information from existing services:
+
+- Scribbles Cloud API.
+- MLflow.
+- Prometheus.
+
+It computes training statistics, generates a structured report, and uses a locally hosted LLM to narrate the results.
+
+## Architecture
+
+```text
+Scribbles API ─┐
+               |
+MLflow ────────┤
+               |
+Prometheus ────┤
+               |
+               v
+     Scribbles Intelligence
+             (Go)
+               |
+       Data Collectors
+               |
+       Statistics Engine
+               |
+       Structured Report
+               |
+          Local LLM
+         llama-swap
+               |
+         Telegram
+```
+
+## Design Principles
+
+Scribbles Intelligence follows several important design decisions:
+
+1. It is a separate service.
+2. It is opt-in rather than mandatory.
+3. It is read-only.
+4. It does not connect directly to PostgreSQL.
+5. It does not create, cancel, or retry jobs.
+6. It retrieves data through existing service APIs.
+7. It uses a self-hosted LLM rather than an external AI API.
+
+## Responsibilities
+
+The service is intended to:
+
+- Summarize training sessions.
+- Analyze loss and accuracy progression.
+- Compare experiment results.
+- Identify training improvements and regressions.
+- Summarize worker execution information.
+- Produce structured reports.
+- Deliver reports through Telegram.
+
+## Notification Separation
+
+Scribbles uses different delivery channels for different purposes.
+
+| Service | Responsibility |
+|---|---|
+| ntfy | Operational alerts and immediate notifications |
+| Telegram | Training summaries and intelligence reports |
+
+The distinction is intentional.
+
+ntfy tells you something happened to the session or infra failures.
+
+Scribbles Intelligence explains what happened and provides context.
+
+The local LLM is used for narration and interpretation of computed statistics, not as a replacement for deterministic metric calculations.
+
+---
+
+# Observability
+
+Monitoring and observability are important parts of the platform.
+
+Scribbles uses a self-hosted observability stack.
+
+| Component | Responsibility |
+|---|---|
+| Prometheus | Metrics collection |
+| Grafana | Infrastructure dashboards |
+| Loki | Centralized log aggregation |
+| Alertmanager | Alert routing |
+| ntfy | Operational notifications |
+| MLflow | Experiment tracking |
+
+Current monitoring covers:
 
 - Host CPU and memory usage.
 - GPU utilization.
@@ -581,9 +735,90 @@ Monitoring includes:
 - Worker availability.
 - Android device health and battery information.
 
-Centralized workload logs, live job views, and artifact management are planned.
+The next stage is to connect application-level metrics and logs more deeply with Scribbles Board.
 
-## Project Structure
+The intended observability flow is:
+
+```text
+Compute Workers
+      |
+      ├── Host Metrics ──────> Prometheus
+      |
+      ├── GPU Metrics ───────> Prometheus
+      |
+      ├── Execution Logs ────> Loki
+      |
+      └── Job Metrics ───────> Scribbles API
+                                  |
+                                  v
+                              PostgreSQL
+                                  |
+                                  v
+                                MLflow
+```
+
+Grafana provides infrastructure visualization, while Scribbles Board focuses on experiment and workload management.
+
+---
+
+# Artifact Management
+
+Scribbles uses Silo as its S3-compatible object storage layer.
+
+MLflow handles experiment tracking, while object storage provides a place for larger experiment outputs.
+
+The intended artifact lifecycle is:
+
+```text
+Training Worker
+      |
+      v
+ Model / Checkpoint / Output
+      |
+      v
+ Artifact Upload
+      |
+      v
+     Silo
+      |
+      v
+ MLflow / Scribbles Board
+```
+
+Artifact upload and checkpoint lifecycle integration remain development milestones.
+
+The platform will eventually support:
+
+- Model artifacts.
+- Training checkpoints.
+- Experiment outputs.
+- Artifact inspection.
+- Model version tracking.
+- Persistent experiment storage.
+
+---
+
+# Current Infrastructure
+
+Scribbles Cloud is developed and tested on a self-hosted homelab environment.
+
+| Node | Hardware | Intended Role |
+|---|---|---|
+| `mallardhub` | Intel i7 + GTX 1060 3GB | Control plane, infrastructure, GPU training |
+| `mallard-server2` | Intel i3 Gen 10 + GTX 1650 SUPER 4GB | Kubernetes GPU training / GPU pull worker |
+| `mallard-server3` | Intel i7 + GTX 750 Ti 2GB | Experimental pull worker |
+| `mallard-i7-mpc` | Intel i7-1060NG7 | CPU pull worker |
+| `mallard-android-01` | Huawei Mate 20 Pro | Android edge worker |
+
+The Android device runs Python through Termux without root access or container support.
+
+Its integrated NumPy MNIST workload has been validated through the production HTTP pull-worker path.
+
+GPU resources must not be allocated to Kubernetes and independent pull-worker execution simultaneously without explicit resource ownership.
+
+---
+
+# Project Structure
 
 The main application is organized around the API, job management, worker communication, and Kubernetes execution.
 
@@ -592,25 +827,25 @@ scribs/
 ├── app/
 │   ├── main.py
 │   ├── database.py
-│
+│   │
 │   ├── jobs/
 │   │   ├── router.py
 │   │   ├── repository.py
 │   │   ├── schemas.py
 │   │   └── service.py
-│
+│   │
 │   ├── workers/
 │   │   ├── router.py
 │   │   ├── repository.py
 │   │   ├── schemas.py
 │   │   └── reaper.py
-│
+│   │
 │   ├── kubernetes/
 │   │   ├── dispatcher.py
 │   │   ├── reconciler.py
 │   │   ├── controller.py
 │   │   └── ...
-│
+│   │
 │   └── migrations/
 │
 ├── worker/
@@ -627,11 +862,17 @@ scribs/
 └── README.md
 ```
 
-## Running Locally
+Scribbles Board and Scribbles Intelligence are separate applications with their own deployment and development lifecycles.
 
-Mallard Cloud is currently an early-development project. The following instructions describe the local API and pull-worker development setup.
+---
 
-### Requirements
+# Running Locally
+
+Scribbles Cloud is currently an early-development project.
+
+The following instructions describe the local API and pull-worker development setup.
+
+## Requirements
 
 - Python 3.14+
 - `uv`
@@ -639,7 +880,7 @@ Mallard Cloud is currently an early-development project. The following instructi
 - Kubernetes access for Kubernetes execution
 - NVIDIA drivers and compatible GPU runtime for GPU workloads
 
-### Environment Variables
+## Environment Variables
 
 Configure the application environment:
 
@@ -651,22 +892,20 @@ ENABLE_K8S_CONTROLLER=0
 
 `ENABLE_K8S_CONTROLLER=0` disables the Kubernetes controller, allowing the API and pull workers to be tested independently.
 
-### Database Migrations
-
-Run the migrations:
+## Database Migrations
 
 ```bash
 ./migrate.sh
 ```
 
-### Start the API
+## Start the API
 
 ```bash
 WORKER_TOKEN=your-worker-token \
 uv run uvicorn app.main:app --port 8000
 ```
 
-### Start a Pull Worker
+## Start a Pull Worker
 
 In another terminal:
 
@@ -677,23 +916,21 @@ WORKER_ID=laptop-test \
 uv run python -m worker.main
 ```
 
-### Inspect Registered Workers
+## Inspect Registered Workers
 
 ```bash
 curl http://localhost:8000/workers \
   -H "Authorization: Bearer your-worker-token"
 ```
 
-### Inspect Worker Capacity
+## Inspect Worker Capacity
 
 ```bash
 curl http://localhost:8000/workers/laptop-test/capacity \
   -H "Authorization: Bearer your-worker-token"
 ```
 
-### Submit a Test Job
-
-Submit a synthetic workload:
+## Submit a Test Job
 
 ```bash
 curl -X POST http://localhost:8000/jobs \
@@ -725,61 +962,120 @@ curl -X POST http://localhost:8000/jobs \
 
 The pull worker must advertise support for the requested workload and satisfy the job's execution requirements.
 
-## Development Roadmap
+---
 
-Mallard Cloud is actively evolving. The roadmap separates implemented infrastructure from planned platform capabilities.
+# Development Roadmap
+
+Scribbles Cloud is actively evolving.
+
+The roadmap distinguishes completed foundations from ongoing integration work.
 
 | Phase | Area | Status |
 |---|---|---|
 | 1 | Job lifecycle, concurrency, retries and cancellation | Complete |
 | 2 | Worker registry and communication | Complete |
 | 3 | Python pull worker and worker protocol | Complete |
-| 4 | Capability-aware scheduling, per-worker concurrency, RAM and VRAM admission, round-robin scheduling | Implemented |
-| 5 | Android pull-worker integration | Implemented; validated end-to-end |
-| 6 | Logs, artifacts and live job views | Planned |
-| 7 | Worker observability and capacity inspection | Implemented / ongoing |
-| 8 | NumPy MNIST MLP CPU training through pull workers | Implemented; production-tested |
-| 9 | PyTorch CUDA pull-worker training | Implemented; validated end-to-end |
-| 10 | Cross-hardware scheduling and training validation | In progress |
+| 4 | Capability-aware scheduling and resource admission | Implemented |
+| 5 | Android pull-worker integration | Validated |
+| 6 | NumPy MNIST CPU training | Validated |
+| 7 | PyTorch CUDA pull-worker training | Validated |
+| 8 | Cross-hardware MNIST execution | Validated |
+| 9 | Scribbles Board | Deployed; integration ongoing |
+| 10 | MLflow experiment tracking | Deployed |
+| 11 | Silo object storage | Deployed; artifact lifecycle ongoing |
+| 12 | Prometheus and Grafana monitoring | Deployed |
+| 13 | Loki application log integration | In progress |
+| 14 | Scribbles Intelligence | Architecture established |
+| 15 | Full end-to-end platform validation | Upcoming |
 
-### Upcoming Milestones
+## Upcoming Milestones
 
-- Validate PyTorch CUDA execution on the GTX 1650 worker.
-- Compare training performance and resource usage across CPU, GPU, and Android devices.
-- Expand capability-aware scheduling for heterogeneous training workloads.
-- Implement model artifact and checkpoint uploads.
-- Compare training performance across CPU and GPU hardware.
-- Improve worker resource and hardware capability detection.
+### 1. End-to-End Platform Integration
+
+- Submit experiments through Scribbles Board.
+- Validate scheduling and worker selection.
+- Verify GPU and CPU execution.
+- Verify MLflow metric synchronization.
+- Integrate artifact uploads into Silo.
+- Connect centralized logs through Loki.
+- Display experiment metrics and execution information in the Board.
+- Verify the complete experiment lifecycle.
+
+### 2. Scribbles Intelligence
+
+- Implement API collectors.
+- Implement MLflow collectors.
+- Implement Prometheus collectors.
+- Build deterministic training statistics.
+- Generate structured reports.
+- Integrate the locally hosted LLM through llama-swap.
+- Deliver summaries through Telegram.
+- Handle incomplete and failed experiments gracefully.
+
+### 3. Scheduling and Resource Management
+
+- Compare execution time and resource usage across hardware.
 - Add CPU-load-aware resource admission.
-- Introduce more advanced scheduling policies and queue fairness.
-- Add per-worker authentication credentials.
+- Improve capability detection.
+- Expand queue fairness and scheduling policies.
+- Validate resource ownership across Kubernetes and pull-worker execution.
+
+### 4. Worker and Platform Reliability
+
+- Add individual worker authentication credentials.
 - Improve centralized logs and live execution views.
-- Develop a native Go worker agent.
-- Support additional architectures and execution environments.
+- Expand failure and recovery testing.
+- Improve database backup and restoration validation.
 - Add additional Android devices as experimental edge workers.
+- Develop a native Go worker agent.
 
-## Design Principles
+### 5. Future Platform Expansion
 
-Mallard Cloud is guided by a few core principles:
+- Support additional CPU architectures.
+- Support additional execution environments.
+- Explore additional machine learning workloads.
+- Expand artifact and checkpoint management.
+- Improve experiment comparison and model management.
 
-**1. The control plane is independent of execution.**  
+---
+
+# Design Principles
+
+Scribbles Cloud is guided by a few core principles.
+
+**1. The control plane is independent of execution.**
+
 Kubernetes is one execution backend, not the platform itself.
 
-**2. Workers should be heterogeneous.**  
+**2. Workers should be heterogeneous.**
+
 Different operating systems, architectures, and execution environments should be able to participate.
 
-**3. Hardware should be useful, not discarded.**  
+**3. Hardware should be useful, not discarded.**
+
 The platform should make it possible to combine GPUs, CPUs, mini PCs, and edge devices.
 
-**4. Reliability matters.**  
+**4. Reliability matters.**
+
 Worker failures, network interruptions, and interrupted jobs should be handled by the platform.
 
-**5. Build the infrastructure, not just the interface.**  
+**5. Observability is part of the infrastructure.**
+
+Execution, metrics, logs, and experiment history should be visible and traceable.
+
+**6. Intelligence should be separated from orchestration.**
+
+Analysis and reporting should not interfere with job scheduling or execution.
+
+**7. Build the infrastructure, not just the interface.**
+
 Scheduling, coordination, metrics, and resource management are important parts of the learning and engineering goals.
 
-## Project Status
+---
 
-Mallard Cloud is a working prototype under active development.
+# Project Status
+
+Scribbles Cloud is a working prototype under active development.
 
 The platform currently includes:
 
@@ -790,36 +1086,46 @@ The platform currently includes:
 - Capability-aware worker scheduling.
 - Per-worker round-robin workload scheduling with FIFO ordering within workload types.
 - Configurable per-worker concurrency limits.
-- RAM-aware worker admission using available-memory reports and job memory reservations.
+- RAM-aware worker admission and memory reservations.
 - GPU VRAM-aware admission and reservations.
 - Worker capacity inspection through the API.
 - Concurrent claim coordination and duplicate-claim prevention.
 - Job retries and recovery.
 - Worker ownership validation and cancellation.
 - Idempotent metric ingestion and metrics APIs.
-- NumPy-based MNIST MLP training through the pull-worker execution path.
+- NumPy-based MNIST MLP training through pull workers.
 - PyTorch-based MNIST MLP training through CUDA-enabled pull workers.
-- End-to-end CPU, CUDA, and Android MNIST training validation, including persisted epoch-level training and test metrics.
+- End-to-end CPU, CUDA, and Android MNIST training validation.
+- Successful CUDA validation on both the NVIDIA GTX 1060 and GTX 1650 SUPER.
 - Android / Termux pull-worker integration on an unrooted ARM64 device.
-- Accelerator-aware scheduling that distinguishes physical GPU inventory from an executable CUDA backend.
-- Prometheus and Grafana-based infrastructure monitoring.
+- Prometheus and Grafana infrastructure monitoring.
+- MLflow experiment tracking.
+- Silo object storage infrastructure.
+- A deployed Scribbles Board experiment management interface.
+- A separate Scribbles Intelligence service architecture.
 
-The scheduler can match jobs against worker workload types, accelerators, platform, architecture, and memory requirements. Pull workers support configurable concurrency limits, while resource-aware admission considers reported available memory and VRAM, including reservations for jobs claimed since the latest resource report.
+The platform has successfully validated the same MNIST MLP workload across four heterogeneous execution environments: two NVIDIA CUDA GPU workers, a Linux CPU worker using NumPy, and an Android / Termux edge worker using NumPy.
 
-Concurrent scheduling tests verify that jobs are not claimed more than once, heterogeneous workers only claim compatible workloads, and concurrent requests respect per-worker concurrency and resource reservation limits.
+All four environments have completed end-to-end training runs through the shared HTTP pull-worker protocol, with epoch-level training and test metrics persisted in PostgreSQL.
 
-The next major milestone is cross-device validation of the existing MNIST MLP workload: validating the second NVIDIA GPU worker and comparing execution time, training metrics, and resource usage across devices. CPU, CUDA, and Android pull-worker execution have all completed end-to-end validation. Model artifact storage and checkpoint support will extend the platform beyond metric reporting.
+The next major milestone is integrating these components into one complete experiment lifecycle.
+
+The goal is to move from independently working services toward a unified platform where workloads can be submitted, scheduled, executed, monitored, analyzed, and managed through a single ecosystem.
 
 This is a long-term engineering project focused on understanding and building the foundations of a private heterogeneous compute platform.
 
 ---
 
-**Mallard Cloud**  
+**Scribbles Cloud**
+
 *One platform. Different machines. Shared compute.*
+
+---
 
 ## License
 
 Copyright 2026 Mallard
 
 Licensed under the Apache License, Version 2.0.
+
 See [LICENSE](LICENSE) for details.
