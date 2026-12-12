@@ -378,6 +378,12 @@ def list_pending_mlflow_status_jobs(conn, limit: int = 100):
               WHERE m.job_id = jobs.job_id
                 AND m.mlflow_synced_at IS NULL
           )
+          AND NOT EXISTS (
+              SELECT 1
+              FROM job_datasets d
+              WHERE d.job_id = jobs.job_id
+                AND d.mlflow_synced_at IS NULL
+          )
         ORDER BY updated_at
         LIMIT %s
         """,

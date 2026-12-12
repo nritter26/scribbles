@@ -266,6 +266,27 @@ class MetricSink:
                 del self.buf[:len(self.buf) - 5000]
 
 
+class DatasetSink:
+    def __init__(self, client: httpx.Client, job_id: int):
+        self.client = client
+        self.job_id = job_id
+
+    def add(self, dataset: dict) -> None:
+        response = self.client.post(
+            f"/workers/{WORKER_ID}/jobs/{self.job_id}/datasets",
+            json=dataset,
+        )
+
+        response.raise_for_status()
+
+        log.info(
+            "reported dataset %s (%s) for job %s",
+            dataset["name"],
+            dataset["context"],
+            self.job_id,
+        )
+
+
 def check_job_status(client: httpx.Client, job_id: int) -> str:
     """Return RUNNING, CANCELLED, or LOST"""
 
@@ -302,6 +323,7 @@ def execute_job(client: httpx.Client, job: dict) -> None:
 
     job_id = job["job_id"]
     sink = MetricSink(client, job_id)
+    dataset_sink = DatasetSink(client, job_id)
 
     log.info("starting job %s", job_id)
 
@@ -309,6 +331,7 @@ def execute_job(client: httpx.Client, job: dict) -> None:
         code, error = run_job(
             job,
             on_metric=sink.add,
+            on_dataset=dataset_sink.add,
             check_status=lambda: check_job_status(client, job_id),
         )
 

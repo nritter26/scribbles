@@ -1,8 +1,16 @@
 import numpy as np
 try:
-    from .mnist_data import load_mnist
+    from .mnist_data import (
+        load_mnist,
+        get_data_dir,
+        build_mnist_dataset_inputs,
+    )
 except ImportError:
-    from mnist_data import load_mnist
+    from mnist_data import (
+        load_mnist,
+        get_data_dir,
+        build_mnist_dataset_inputs,
+    )
 
 class MLP:
     """A small NumPy-only multilayer perceptron"""
@@ -212,6 +220,22 @@ def trainer() -> None:
 
     x_train, y_train, x_test, y_test = load_mnist()
 
+    datasets = build_mnist_dataset_inputs(
+        get_data_dir(),
+        x_train,
+        y_train,
+        x_test,
+        y_test,
+    )
+
+    for dataset in datasets:
+        print(
+            json.dumps({
+                "event": "dataset",
+                "dataset": dataset,
+            }),
+            flush=True,
+        )
     history = train_mlp(
         x_train=x_train,
         y_train=y_train,

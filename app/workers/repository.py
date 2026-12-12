@@ -577,3 +577,98 @@ def list_pending_mlflow_metrics(conn, limit: int = 500):
         """,
         (limit,),
     ).fetchall()
+
+
+def insert_job_dataset(conn, job_id: int, dataset: dict):
+    row = conn.execute(
+        """
+        INSERT INTO job_datasets (
+            job_id,
+            name,
+            digest,
+            source_type,
+            source,
+            dataset_schema,
+            dataset_profile,
+            context,
+            files
+        )
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+        ON CONFLICT (job_id, name, digest, context)
+        DO NOTHING
+        RETURNING dataset_id
+        """,
+        (
+            job_id,
+            dataset["name"],
+            dataset["digest"],
+            dataset["source_type"],
+            dataset["source"],
+            dataset.get("schema"),
+            dataset.get("profile"),
+            dataset["context"],
+            Jsonb(dataset["files"]),
+        ),
+    ).fetchone()
+
+    if row is not None:
+        return row
+
+    return conn.execute(
+        """
+        SELECT dataset_id
+        FROM job_datasets
+        WHERE job_id = %s
+          AND name = %s
+          AND digest = %s
+          AND context = %s
+        """,
+        (
+            job_id,
+            dataset["name"],
+            dataset["digest"],
+            dataset["context"],
+        ),
+    ).fetchone()
+
+
+def list_pending_mlflow_datasets(conn, limit: int = 100):
+    return conn.execute(
+        """
+        SELECT
+            d.dataset_id,
+            d.name,
+            d.digest,
+            d.source_type,
+            d.source,
+            d.dataset_schema,
+            d.dataset_profile,
+            d.context,
+            j.mlflow_run_id
+        FROM job_datasets d
+        JOIN jobs j ON j.job_id = d.job_id
+        WHERE d.mlflow_synced_at IS NULL
+          AND j.mlflow_run_id IS NOT NULL
+        ORDER BY d.dataset_id
+        LIMIT %s
+        """,
+        (limit,),
+    ).fetchall()
+
+
+def mark_job_datasets_mlflow_synced(
+    conn,
+    dataset_ids: list[int],
+):
+    if not dataset_ids:
+        return
+
+    conn.execute(
+        """
+        UPDATE job_datasets
+        SET mlflow_synced_at = NOW()
+        WHERE dataset_id = ANY(%s)
+          AND mlflow_synced_at IS NULL
+        """,
+        (dataset_ids,),
+    )

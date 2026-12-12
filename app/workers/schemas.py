@@ -1,7 +1,7 @@
 from datetime import datetime
-from typing import Any
 
-from pydantic import BaseModel, Field
+from typing import Any, Literal
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class WorkerHeartbeat(BaseModel):
@@ -89,3 +89,39 @@ class MetricPoint(BaseModel):
 class MetricBatch(BaseModel):
     metrics: list[MetricPoint] = Field(min_length=1, max_length=500)
 
+
+class DatasetFile(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    filename: str = Field(min_length=1, max_length=255)
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class DatasetReport(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+
+    name: str = Field(min_length=1, max_length=255)
+    digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+    source_type: str = Field(min_length=1, max_length=100)
+    source: str = Field(min_length=1, max_length=10000)
+
+    dataset_schema: str | None = Field(
+        default=None,
+        alias="schema",
+    )
+
+    dataset_profile: str | None = Field(
+        default=None,
+        alias="profile",
+    )
+
+    context: Literal["training", "evaluation"]
+
+    files: list[DatasetFile] = Field(
+        min_length=1,
+        max_length=20,
+    )

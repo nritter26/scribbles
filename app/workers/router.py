@@ -24,7 +24,8 @@ from app.workers.schemas import (
     WorkerListItem,
     WorkerDetailResponse,
     WorkerCapacityResponse,
-    WorkerHeartbeat
+    WorkerHeartbeat,
+    DatasetReport
 )
 from app.integrations.mlflow import MLflowClient, MLflowError
 
@@ -261,6 +262,33 @@ def post_metrics(
     workers_repo.insert_metrics(
         conn, job_id, [(p.key, p.step, p.value) for p in batch.metrics]
     )
+    conn.commit()
+
+
+@router.post(
+    "/{worker_id}/jobs/{job_id}/datasets",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+def post_dataset(
+    worker_id: str,
+    job_id: int,
+    payload: DatasetReport,
+    conn=Depends(get_conn),
+):
+    job = _owned_job(conn, worker_id, job_id)
+
+    if job["job_status"] != "RUNNING":
+        raise HTTPException(
+            status_code=409,
+            detail="job is not running",
+        )
+
+    workers_repo.insert_job_dataset(
+        conn,
+        job_id,
+        payload.model_dump(by_alias=True),
+    )
+
     conn.commit()
 
 
