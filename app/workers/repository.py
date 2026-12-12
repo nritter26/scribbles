@@ -541,3 +541,39 @@ def upsert_worker(
             Jsonb(metadata),
         ),
     ).fetchone()
+
+
+def mark_metrics_mlflow_synced(conn, metric_ids: list[int]):
+    if not metric_ids:
+        return
+
+    conn.execute(
+        """
+        UPDATE metrics
+        SET mlflow_synced_at = NOW()
+        WHERE metric_id = ANY(%s)
+          AND mlflow_synced_at IS NULL
+        """,
+        (metric_ids,),
+    )
+
+
+def list_pending_mlflow_metrics(conn, limit: int = 500):
+    return conn.execute(
+        """
+        SELECT
+            m.metric_id,
+            m.key,
+            m.step,
+            m.value,
+            (EXTRACT(EPOCH FROM m.ts) * 1000)::BIGINT AS timestamp,
+            j.mlflow_run_id
+        FROM metrics m
+        JOIN jobs j ON j.job_id = m.job_id
+        WHERE m.mlflow_synced_at IS NULL
+          AND j.mlflow_run_id IS NOT NULL
+        ORDER BY m.metric_id
+        LIMIT %s
+        """,
+        (limit,),
+    ).fetchall()

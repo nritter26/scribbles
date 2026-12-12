@@ -1,0 +1,118 @@
+import logging
+from collections import defaultdict
+from threading import Event
+
+from app.jobs import repository as jobs_repo
+from app.workers import repository as workers_repo
+from app.integrations.mlflow import MLflowClient
+
+logger = logging.getLogger(__name__)
+
+
+STATUS_MAP = {
+    "SUCCEEDED": "FINISHED",
+    "FAILED": "FAILED",
+    "CANCELLED": "KILLED",
+}
+
+
+def sync_once(pool, client: MLflowClient) -> None:
+    if not client.enabled:
+        return
+
+    # Fetch pending metrics. Close the DB transaction before HTTP calls.
+    with pool.connection() as conn:
+        pending = workers_repo.list_pending_mlflow_metrics(conn)
+
+    grouped = defaultdict(list)
+
+    for row in pending:
+        grouped[row["mlflow_run_id"]].append(row)
+
+    # Forward metrics, acknowledging only successful batches.
+    for run_id, rows in grouped.items():
+        metrics = [
+            {
+                "key": row["key"],
+                "value": row["value"],
+                "step": row["step"],
+                "timestamp": row["timestamp"],
+            }
+            for row in rows
+        ]
+
+        try:
+            client.log_batch(run_id, metrics=metrics)
+
+            with pool.connection() as conn:
+                workers_repo.mark_metrics_mlflow_synced(
+                    conn,
+                    [row["metric_id"] for row in rows],
+                )
+
+            logger.info(
+                "Synced %s metrics to MLflow run %s",
+                len(rows),
+                run_id,
+            )
+
+        except Exception:
+            logger.exception(
+                "Failed to sync metrics to MLflow run %s",
+                run_id,
+            )
+
+    # Fetch terminal jobs that have no pending metrics.
+    with pool.connection() as conn:
+        jobs = jobs_repo.list_pending_mlflow_status_jobs(conn)
+
+    for job in jobs:
+        status = STATUS_MAP.get(job["job_status"])
+
+        if not status:
+            continue
+
+        try:
+            client.update_run(job["mlflow_run_id"], status)
+
+            with pool.connection() as conn:
+                jobs_repo.mark_job_mlflow_status_synced(
+                    conn,
+                    job["job_id"],
+                )
+
+            logger.info(
+                "Synced job %s status to MLflow: %s",
+                job["job_id"],
+                status,
+            )
+
+        except Exception:
+            logger.exception(
+                "Failed to sync job %s status to MLflow",
+                job["job_id"],
+            )
+
+
+def run_mlflow_sync_loop(
+    stop_event: Event,
+    pool,
+    interval: int = 10,
+) -> None:
+    client = MLflowClient()
+
+    if not client.enabled:
+        logger.warning("MLflow sync disabled: MLFLOW_URL is not configured")
+        return
+
+    logger.info("MLflow sync loop started")
+
+    while not stop_event.is_set():
+        try:
+            sync_once(pool, client)
+        except Exception:
+            logger.exception("MLflow sync iteration failed")
+
+        stop_event.wait(interval)
+
+    logger.info("MLflow sync loop stopped")

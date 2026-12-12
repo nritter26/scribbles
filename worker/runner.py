@@ -53,6 +53,9 @@ def run_job(
     config: dict[str, Any] = job["config"]
     trainer_type = config["type"]
 
+    if trainer_type not in TRAINERS and trainer_type not in PYTORCH_TRAINERS:
+        raise ValueError(f"unknown trainer: {trainer_type}")
+
     requirements = job.get("requirements") or {}
     accelerator = requirements.get("accelerator", "cpu")
 
