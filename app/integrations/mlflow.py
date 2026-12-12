@@ -124,7 +124,7 @@ class MLflowClient:
             return str(result["experiment_id"])
 
         except MLflowError as exc:
-            # Another API instance may have created it concurrently
+            # Another API instance may have created it concurrently.
             if (
                 exc.status_code != 409
                 and exc.error_code != "RESOURCE_ALREADY_EXISTS"
@@ -218,6 +218,50 @@ class MLflowClient:
             "POST",
             "runs/log-batch",
             json=body,
+        )
+
+    def log_inputs(
+        self,
+        run_id: str,
+        datasets: Iterable[Mapping[str, Any]],
+    ) -> None:
+
+        dataset_inputs = []
+
+        for item in datasets:
+            dataset = {
+                "name": str(item["name"]),
+                "digest": str(item["digest"]),
+                "source_type": str(item["source_type"]),
+                "source": str(item["source"]),
+            }
+
+            if item.get("dataset_schema") is not None:
+                dataset["schema"] = item["dataset_schema"]
+
+            if item.get("dataset_profile") is not None:
+                dataset["profile"] = item["dataset_profile"]
+
+            dataset_inputs.append({
+                "dataset": dataset,
+                "tags": [
+                    {
+                        "key": "mlflow.data.context",
+                        "value": str(item["context"]),
+                    }
+                ],
+            })
+
+        if not dataset_inputs:
+            return
+
+        self._request(
+            "POST",
+            "runs/log-inputs",
+            json={
+                "run_id": run_id,
+                "datasets": dataset_inputs,
+            },
         )
 
     def set_tags(

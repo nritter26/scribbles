@@ -33,7 +33,8 @@ def build_mlflow_params(config: dict | None) -> dict:
 def sync_once(pool, client: MLflowClient) -> None:
     if not client.enabled:
         return
-        # Fetch jobs with pending MLflow parameters.
+
+    # Fetch jobs with pending MLflow parameters.
     with pool.connection() as conn:
         pending_params = jobs_repo.list_pending_mlflow_params(conn)
 
@@ -107,7 +108,52 @@ def sync_once(pool, client: MLflowClient) -> None:
                 run_id,
             )
 
-    # Fetch terminal jobs that have no pending metrics.
+    # Fetch datasets that have not yet been synced to MLflow.
+    with pool.connection() as conn:
+        pending_datasets = workers_repo.list_pending_mlflow_datasets(conn)
+
+    grouped_datasets = defaultdict(list)
+
+    for row in pending_datasets:
+        grouped_datasets[row["mlflow_run_id"]].append(row)
+
+    # Forward datasets to MLflow, acknowledging only successful batches.
+    for run_id, rows in grouped_datasets.items():
+        datasets = [
+            {
+                "name": row["name"],
+                "digest": row["digest"],
+                "source_type": row["source_type"],
+                "source": row["source"],
+                "dataset_schema": row["dataset_schema"],
+                "dataset_profile": row["dataset_profile"],
+                "context": row["context"],
+            }
+            for row in rows
+        ]
+
+        try:
+            client.log_inputs(run_id, datasets)
+
+            with pool.connection() as conn:
+                workers_repo.mark_job_datasets_mlflow_synced(
+                    conn,
+                    [row["dataset_id"] for row in rows],
+                )
+
+            logger.info(
+                "Synced %s datasets to MLflow run %s",
+                len(rows),
+                run_id,
+            )
+
+        except Exception:
+            logger.exception(
+                "Failed to sync datasets to MLflow run %s",
+                run_id,
+            )
+
+    # Fetch terminal jobs that have no pending metrics or datasets.
     with pool.connection() as conn:
         jobs = jobs_repo.list_pending_mlflow_status_jobs(conn)
 
