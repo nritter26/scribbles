@@ -54,25 +54,37 @@ def test_log_inputs_builds_correct_request(monkeypatch):
     training = body["datasets"][0]
     evaluation = body["datasets"][1]
 
+    # Training dataset
     assert training["dataset"]["name"] == "mnist"
-    assert training["dataset"]["digest"] == "a" * 64
+    assert training["dataset"]["digest"] == "a" * 36
+    assert len(training["dataset"]["digest"]) == 36
     assert training["dataset"]["source_type"] == "http"
     assert training["dataset"]["schema"] == '{"features": [784]}'
     assert training["dataset"]["profile"] == '{"num_examples": 60000}'
-    assert training["tags"] == [
-        {
-            "key": "mlflow.data.context",
-            "value": "training",
-        }
-    ]
 
-    assert evaluation["dataset"]["digest"] == "b" * 64
-    assert evaluation["tags"] == [
-        {
-            "key": "mlflow.data.context",
-            "value": "evaluation",
-        }
-    ]
+    training_tags = {
+        tag["key"]: tag["value"]
+        for tag in training["tags"]
+    }
+
+    assert training_tags["mlflow.data.context"] == "training"
+    assert training_tags["scribbles.dataset.sha256"] == "a" * 64
+
+    # Evaluation dataset
+    assert evaluation["dataset"]["name"] == "mnist"
+    assert evaluation["dataset"]["digest"] == "b" * 36
+    assert len(evaluation["dataset"]["digest"]) == 36
+    assert evaluation["dataset"]["source_type"] == "http"
+    assert evaluation["dataset"]["schema"] == '{"features": [784]}'
+    assert evaluation["dataset"]["profile"] == '{"num_examples": 10000}'
+
+    evaluation_tags = {
+        tag["key"]: tag["value"]
+        for tag in evaluation["tags"]
+    }
+
+    assert evaluation_tags["mlflow.data.context"] == "evaluation"
+    assert evaluation_tags["scribbles.dataset.sha256"] == "b" * 64
 
 
 def test_log_inputs_skips_empty_datasets(monkeypatch):

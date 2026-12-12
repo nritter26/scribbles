@@ -225,13 +225,14 @@ class MLflowClient:
         run_id: str,
         datasets: Iterable[Mapping[str, Any]],
     ) -> None:
-
         dataset_inputs = []
 
         for item in datasets:
+            full_digest = str(item["digest"])
+
             dataset = {
                 "name": str(item["name"]),
-                "digest": str(item["digest"]),
+                "digest": full_digest[:36],
                 "source_type": str(item["source_type"]),
                 "source": str(item["source"]),
             }
@@ -248,7 +249,11 @@ class MLflowClient:
                     {
                         "key": "mlflow.data.context",
                         "value": str(item["context"]),
-                    }
+                    },
+                    {
+                        "key": "scribbles.dataset.sha256",
+                        "value": full_digest,
+                    },
                 ],
             })
 
