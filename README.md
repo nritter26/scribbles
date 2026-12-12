@@ -89,8 +89,8 @@ Scribbles has evolved beyond its original job orchestration service into a colle
 | Scribbles Cloud | Job orchestration and compute control plane | Operational |
 | Scribbles Workers | Distributed workload execution | Operational |
 | Scribbles Board | Experiment management and platform interface | Deployed |
-| MLflow | Experiment tracking and model management | Deployed |
-| Silo | S3-compatible object storage | Deployed |
+| MLflow | Experiment tracking and run management | Deployed; run and metric synchronization validated |
+| Silo | S3-compatible object storage | Deployed; artifact lifecycle ongoing |
 | Prometheus | Metrics collection | Deployed |
 | Grafana | Infrastructure dashboards | Deployed |
 | Loki | Centralized log aggregation | Deployed; integration ongoing |
@@ -100,7 +100,13 @@ Scribbles has evolved beyond its original job orchestration service into a colle
 
 Each component has a distinct responsibility.
 
-Scribbles Cloud owns job execution and scheduling. Scribbles Board provides the experiment management interface. MLflow tracks experiments, while Silo provides object storage.
+Scribbles Cloud owns job execution, scheduling, and the authoritative job lifecycle.
+
+Scribbles Board provides the experiment management interface and is built on top of the Scribbles Cloud API.
+
+MLflow tracks experiment runs, metrics, and execution metadata. The Scribbles API owns run creation and synchronization, while the Board uses MLflow as a read-only source for experiment information.
+
+Silo provides S3-compatible object storage for the future artifact and checkpoint lifecycle.
 
 Scribbles Intelligence operates independently as a read-only analysis service.
 
@@ -113,53 +119,80 @@ Scribbles Intelligence operates independently as a read-only analysis service.
                                |
               ┌────────────────┴────────────────┐
               |                                 |
-      Scribbles Cloud                    Scribbles Board
+       Scribbles Cloud                    Scribbles Board
         Control Plane                   Experiment Interface
               |                                 |
        ┌──────┴──────┐                  ┌───────┴────────┐
        |             |                  |                |
-    FastAPI      PostgreSQL          MLflow           Silo
-       |             |             Experiments      Artifacts
-       |             |
+    FastAPI      PostgreSQL          Cloud API         MLflow
+       |             |              Integration     Read-only
+       |             |                                Access
        ├─────────────┤
        |             |
- Kubernetes      Pull Workers
- Dispatcher      HTTP Polling
+  Kubernetes     Pull Workers
+  Dispatcher     HTTP Polling
        |             |
        v             v
- Kubernetes      Local Execution
- Jobs            CPU / GPU / Edge
-       |
-       v
-  Compute Fleet
+  Kubernetes     Local Execution
+     Jobs        CPU / GPU / Edge
+       |             |
+       └──────┬──────┘
+              |
+              v
+         Compute Fleet
 
-              Observability Layer
-                       |
-          ┌────────────┼────────────┐
-          |            |            |
-      Prometheus     Grafana       Loki
-          |
-      Infrastructure
-        Metrics
+              |
+       Metrics and Status
+              |
+              v
+       PostgreSQL
+              |
+       Background Sync
+              |
+              v
+            MLflow
+       Experiments / Runs
+              |
+              v
+          Scribbles Board
 
-              Intelligence Layer
-                       |
-             Scribbles Intelligence
-                  (Go Service)
-                       |
-              ┌────────┼────────┐
-              |        |        |
-           Scribbles  MLflow  Prometheus
-              API
-                       |
-               Statistics Engine
-                       |
-                Structured Report
-                       |
+
+             Artifact Layer
+                    |
+       ┌────────────┴────────────┐
+       |                         |
+    Silo                  MLflow Artifacts
+  Object Storage          Tracking Integration
+
+
+             Observability Layer
+                      |
+         ┌────────────┼────────────┐
+         |            |            |
+     Prometheus     Grafana       Loki
+         |
+     Infrastructure
+       Metrics
+
+
+             Intelligence Layer
+                      |
+            Scribbles Intelligence
+                 (Go Service)
+                      |
+             ┌────────┼────────┐
+             |        |        |
+          Scribbles  MLflow  Prometheus
+             API
+                      |
+              Statistics Engine
+                      |
+               Structured Report
+                      |
                  Local LLM
                   llama-swap
-                       |
-                   Telegram
+                      |
+                  Telegram
 ```
 
 ## Technology Stack
@@ -232,7 +265,7 @@ The scheduler uses this information to determine whether a worker can execute a 
 | `available_memory_mb` | Currently available system memory |
 | `max_concurrent_jobs` | Maximum concurrent workload count |
 | GPU inventory | GPU model and VRAM information |
-| GPU available VRAM | Currently available VRAM |
+| GPU available VRAM | Currently available GPU memory |
 
 Jobs can specify execution requirements, including:
 
@@ -594,15 +627,160 @@ The next stages include comparative performance evaluation, artifact uploads, ch
 
 ---
 
+# MLflow Experiment Tracking
+
+**Status: Deployed; end-to-end run, metric, and lifecycle synchronization validated.**
+
+Scribbles integrates with MLflow to provide experiment tracking for distributed workloads.
+
+The integration connects the job lifecycle managed by Scribbles Cloud with the experiment tracking capabilities of MLflow.
+
+PostgreSQL remains the authoritative source of job and metric data. MLflow acts as the downstream experiment tracking and visualization system.
+
+## Integration Architecture
+
+```text
+             Pull Worker
+                  |
+                  v
+            Scribbles API
+                  |
+          ┌───────┴────────┐
+          |                |
+          v                v
+      PostgreSQL         MLflow
+      Source of          Experiment
+        Truth             Tracking
+          |                ^
+          |                |
+          └── Background ──┘
+                Sync
+                  |
+                  v
+            Scribbles Board
+             Read-only View
+```
+
+The API owns MLflow run creation, metric forwarding, and lifecycle synchronization.
+
+The Board uses MLflow as a read-only data source for experiment information. It does not own or modify the experiment lifecycle.
+
+## Run Creation and Metadata
+
+When a pull worker claims a job, the API creates an associated MLflow run and stores its run ID against the job.
+
+Each run is associated with the Scribbles job that produced it.
+
+The integration attaches execution metadata as MLflow tags, including:
+
+- Scribbles job ID.
+- Job type.
+- Worker ID.
+- Execution target.
+- Attempt number.
+- Operating system platform.
+- CPU architecture.
+- Worker runtime.
+- Execution accelerator.
+
+This makes it possible to identify where an experiment ran and which execution environment produced its results.
+
+One MLflow run represents one logical Scribbles job. Retry attempts reuse the associated run rather than creating a separate experiment run for every attempt.
+
+## Metric Synchronization
+
+Training workers submit metrics through the existing Scribbles worker metrics API.
+
+The API first persists metrics in PostgreSQL. A separate background synchronization loop then forwards pending metrics to MLflow.
+
+The synchronization process:
+
+1. Reads unsynchronized metrics from PostgreSQL.
+2. Groups metrics by MLflow run ID.
+3. Sends metric batches to MLflow.
+4. Marks metrics as synchronized after successful delivery.
+5. Retries failed synchronization during subsequent iterations.
+
+The background loop runs independently of job scheduling and execution.
+
+MLflow connectivity or synchronization failures do not block worker execution or the PostgreSQL job lifecycle.
+
+The synchronization process uses best-effort delivery. Because MLflow metric logging does not provide an idempotency key, a crash after MLflow accepts a batch but before PostgreSQL records the acknowledgement can result in duplicate metric history.
+
+## Job Lifecycle Synchronization
+
+Scribbles job states are mapped to corresponding MLflow run statuses.
+
+| Scribbles job status | MLflow run status |
+|---|---|
+| `RUNNING` | `RUNNING` |
+| `SUCCEEDED` | `FINISHED` |
+| `FAILED` | `FAILED` |
+| `CANCELLED` | `KILLED` |
+
+Retryable failures that return a job to `QUEUED` keep the same MLflow run active.
+
+Terminal status synchronization waits until pending metrics for the job have been successfully forwarded.
+
+This ensures the MLflow run is not marked finished while its submitted metrics are still waiting for synchronization.
+
+## Current MLflow Metrics
+
+The MNIST MLP workload reports:
+
+| Metric | Description |
+|---|---|
+| `loss` | Training loss |
+| `accuracy` | Training accuracy |
+| `loss_test` | Test loss |
+| `accuracy_test` | Test accuracy |
+
+Metrics are logged with their corresponding training steps, allowing experiment progression to be inspected through MLflow.
+
+## Validated Integration
+
+The MLflow integration has completed an end-to-end validation using a fresh MNIST MLP job.
+
+| Integration step | Result |
+|---|---|
+| MLflow experiment discovery | Validated |
+| Run creation on worker claim | Validated |
+| Scribbles job/run association | Validated |
+| Worker and execution metadata tags | Validated |
+| Metric persistence in PostgreSQL | Validated |
+| Background metric synchronization | Validated |
+| Metric synchronization acknowledgement | Validated |
+| Terminal status synchronization | Validated |
+| Final MLflow status `FINISHED` | Validated |
+
+One completed validation run successfully synchronized all eight metric points across the four MNIST metrics.
+
+## Current Limitations and Next Steps
+
+The current integration focuses on run creation, execution metadata, metrics, and lifecycle synchronization.
+
+The following capabilities remain future work:
+
+- Logging training hyperparameters as MLflow parameters.
+- Model and checkpoint artifact uploads.
+- Artifact management through Silo.
+- Model versioning and registration.
+- Automatic recovery and backfilling for historical jobs created before MLflow run association was available.
+- Richer experiment comparisons through Scribbles Board.
+
+The integration establishes MLflow as part of the normal Scribbles experiment lifecycle without making it a dependency for job execution.
+
+---
+
 # Scribbles Board
 
 **Status: Deployed.**
 
 Scribbles Board is the experiment management interface for Scribbles Cloud.
 
-It provides a dedicated interface for managing and inspecting training experiments rather than relying exclusively on external monitoring dashboards.
+It is built on top of the Scribbles Cloud API as a separate Go / HTMX application.
 
-The Board is developed as a lightweight Go / HTMX application.
+The Board provides a dedicated interface for managing and inspecting training experiments rather than relying exclusively on external monitoring dashboards.
 
 Its role is to provide a centralized interface for the experiment lifecycle.
 
@@ -619,7 +797,9 @@ The intended capabilities include:
 
 Scribbles Board is a separate application from the control plane. It does not replace the scheduler or directly execute workloads.
 
-You can say that the board is built on TOP of the API.
+The Scribbles Cloud API remains responsible for job creation, scheduling, execution state, and the authoritative job lifecycle.
+
+The Board consumes the API for platform and job information and uses a read-only MLflow integration to inspect experiment runs and results.
 
 The next development stage focuses on deeper integration with Prometheus, Loki, MLflow, and artifact storage.
 
@@ -653,8 +833,8 @@ MLflow ────────┤
 Prometheus ────┤
                |
                v
-     Scribbles Intelligence
-             (Go)
+    Scribbles Intelligence
+            (Go)
                |
        Data Collectors
                |
@@ -665,7 +845,7 @@ Prometheus ────┤
           Local LLM
          llama-swap
                |
-         Telegram
+          Telegram
 ```
 
 ## Design Principles
@@ -703,7 +883,7 @@ Scribbles uses different delivery channels for different purposes.
 
 The distinction is intentional.
 
-ntfy tells you something happened to the session or infra failures.
+ntfy tells you something happened to the session or infrastructure.
 
 Scribbles Intelligence explains what happened and provides context.
 
@@ -759,6 +939,8 @@ Compute Workers
 
 Grafana provides infrastructure visualization, while Scribbles Board focuses on experiment and workload management.
 
+MLflow provides experiment-level metric history and run information.
+
 ---
 
 # Artifact Management
@@ -773,16 +955,16 @@ The intended artifact lifecycle is:
 Training Worker
       |
       v
- Model / Checkpoint / Output
+Model / Checkpoint / Output
       |
       v
- Artifact Upload
+Artifact Upload
       |
       v
      Silo
       |
       v
- MLflow / Scribbles Board
+MLflow / Scribbles Board
 ```
 
 Artifact upload and checkpoint lifecycle integration remain development milestones.
@@ -840,6 +1022,10 @@ scribs/
 │   │   ├── schemas.py
 │   │   └── reaper.py
 │   │
+│   ├── integrations/
+│   │   ├── mlflow.py
+│   │   └── mlflow_sync.py
+│   │
 │   ├── kubernetes/
 │   │   ├── dispatcher.py
 │   │   ├── reconciler.py
@@ -879,6 +1065,7 @@ The following instructions describe the local API and pull-worker development se
 - PostgreSQL
 - Kubernetes access for Kubernetes execution
 - NVIDIA drivers and compatible GPU runtime for GPU workloads
+- MLflow server for experiment tracking integration (optional)
 
 ## Environment Variables
 
@@ -888,9 +1075,12 @@ Configure the application environment:
 DATABASE_URL=postgresql://user:password@localhost:5432/mallard
 WORKER_TOKEN=your-worker-token
 ENABLE_K8S_CONTROLLER=0
+MLFLOW_URL=http://localhost:5000
 ```
 
 `ENABLE_K8S_CONTROLLER=0` disables the Kubernetes controller, allowing the API and pull workers to be tested independently.
+
+`MLFLOW_URL` configures the MLflow tracking server. When it is not configured, MLflow synchronization is disabled.
 
 ## Database Migrations
 
@@ -981,12 +1171,12 @@ The roadmap distinguishes completed foundations from ongoing integration work.
 | 7 | PyTorch CUDA pull-worker training | Validated |
 | 8 | Cross-hardware MNIST execution | Validated |
 | 9 | Scribbles Board | Deployed; integration ongoing |
-| 10 | MLflow experiment tracking | Deployed |
+| 10 | MLflow experiment tracking | Deployed; run, metric and lifecycle sync validated |
 | 11 | Silo object storage | Deployed; artifact lifecycle ongoing |
 | 12 | Prometheus and Grafana monitoring | Deployed |
 | 13 | Loki application log integration | In progress |
 | 14 | Scribbles Intelligence | Architecture established |
-| 15 | Full end-to-end platform validation | Upcoming |
+| 15 | Full end-to-end platform validation | In progress |
 
 ## Upcoming Milestones
 
@@ -995,7 +1185,8 @@ The roadmap distinguishes completed foundations from ongoing integration work.
 - Submit experiments through Scribbles Board.
 - Validate scheduling and worker selection.
 - Verify GPU and CPU execution.
-- Verify MLflow metric synchronization.
+- Verify MLflow run creation and metric synchronization.
+- Add training hyperparameter logging to MLflow.
 - Integrate artifact uploads into Silo.
 - Connect centralized logs through Loki.
 - Display experiment metrics and execution information in the Board.
@@ -1098,15 +1289,21 @@ The platform currently includes:
 - End-to-end CPU, CUDA, and Android MNIST training validation.
 - Successful CUDA validation on both the NVIDIA GTX 1060 and GTX 1650 SUPER.
 - Android / Termux pull-worker integration on an unrooted ARM64 device.
+- PostgreSQL-backed metric persistence.
+- Automatic MLflow run creation for claimed pull-worker jobs.
+- MLflow worker and execution metadata tagging.
+- Background PostgreSQL-to-MLflow metric synchronization.
+- MLflow terminal run status synchronization.
 - Prometheus and Grafana infrastructure monitoring.
-- MLflow experiment tracking.
 - Silo object storage infrastructure.
-- A deployed Scribbles Board experiment management interface.
+- A deployed Scribbles Board experiment management interface built on top of the Cloud API.
 - A separate Scribbles Intelligence service architecture.
 
 The platform has successfully validated the same MNIST MLP workload across four heterogeneous execution environments: two NVIDIA CUDA GPU workers, a Linux CPU worker using NumPy, and an Android / Termux edge worker using NumPy.
 
 All four environments have completed end-to-end training runs through the shared HTTP pull-worker protocol, with epoch-level training and test metrics persisted in PostgreSQL.
+
+The MLflow integration has also completed an end-to-end validation. A fresh training job created an associated MLflow run, recorded execution metadata, synchronized all eight metric points, and successfully transitioned the run to `FINISHED`.
 
 The next major milestone is integrating these components into one complete experiment lifecycle.
 
