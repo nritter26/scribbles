@@ -16,9 +16,54 @@ STATUS_MAP = {
 }
 
 
+def build_mlflow_params(config: dict | None) -> dict:
+    """Convert scalar job configuration values into MLflow parameters."""
+    if not isinstance(config, dict):
+        return {}
+
+    return {
+        key: value
+        for key, value in config.items()
+        if key != "type"
+        and value is not None
+        and isinstance(value, (str, int, float, bool))
+    }
+
+
 def sync_once(pool, client: MLflowClient) -> None:
     if not client.enabled:
         return
+        # Fetch jobs with pending MLflow parameters.
+    with pool.connection() as conn:
+        pending_params = jobs_repo.list_pending_mlflow_params(conn)
+
+    for job in pending_params:
+        params = build_mlflow_params(job["config"])
+
+        try:
+            if params:
+                client.log_batch(
+                    job["mlflow_run_id"],
+                    params=params,
+                )
+
+            with pool.connection() as conn:
+                jobs_repo.mark_job_mlflow_params_synced(
+                    conn,
+                    job["job_id"],
+                )
+
+            logger.info(
+                "Synced %s parameters for job %s to MLflow",
+                len(params),
+                job["job_id"],
+            )
+
+        except Exception:
+            logger.exception(
+                "Failed to sync parameters for job %s",
+                job["job_id"],
+            )
 
     # Fetch pending metrics. Close the DB transaction before HTTP calls.
     with pool.connection() as conn:

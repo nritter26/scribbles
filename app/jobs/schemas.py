@@ -40,6 +40,7 @@ class MnistMlpConfig(BaseModel):
     batch_size: int = Field(default=64, ge=1, le=512)
     learning_rate: float = Field(default=1e-3, gt=0, le=1.0)
     hidden_size: int = Field(default=128, ge=1, le=3072)
+    seed: int = Field(default=42, ge=0, le=4294967295)
 
 
 JobConfig = Annotated[

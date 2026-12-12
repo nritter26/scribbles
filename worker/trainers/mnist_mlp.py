@@ -84,7 +84,7 @@ def train_mlp(
     batch_size: int = 64,
     learning_rate: float = 1e-3,
     hidden_size: int = 128,
-    seed: int | None = None,
+    seed: int = 42,
 ) -> list[dict[str, float]]:
     if x_train.ndim != 2 or x_train.shape[1] != 784:
         raise ValueError("x_train must have shape (N, 784)")
@@ -221,6 +221,7 @@ def trainer() -> None:
         batch_size=config.get("batch_size", 64),
         learning_rate=config.get("learning_rate", 1e-3),
         hidden_size=config.get("hidden_size", 128),
+        seed=config.get("seed", 42),
     )
 
     for metrics in history:

@@ -370,6 +370,7 @@ def list_pending_mlflow_status_jobs(conn, limit: int = 100):
         FROM jobs
         WHERE mlflow_run_id IS NOT NULL
           AND mlflow_status_synced_at IS NULL
+          AND mlflow_params_synced_at IS NOT NULL
           AND job_status IN ('SUCCEEDED', 'FAILED', 'CANCELLED')
           AND NOT EXISTS (
               SELECT 1
@@ -391,6 +392,35 @@ def mark_job_mlflow_status_synced(conn, job_id: int):
         SET mlflow_status_synced_at = NOW()
         WHERE job_id = %s
           AND mlflow_status_synced_at IS NULL
+        """,
+        (job_id,),
+    )
+
+
+def list_pending_mlflow_params(conn, limit: int = 100):
+    return conn.execute(
+        """
+        SELECT
+            job_id,
+            mlflow_run_id,
+            config
+        FROM jobs
+        WHERE mlflow_run_id IS NOT NULL
+          AND mlflow_params_synced_at IS NULL
+        ORDER BY created_at, job_id
+        LIMIT %s
+        """,
+        (limit,),
+    ).fetchall()
+
+
+def mark_job_mlflow_params_synced(conn, job_id: int):
+    conn.execute(
+        """
+        UPDATE jobs
+        SET mlflow_params_synced_at = NOW()
+        WHERE job_id = %s
+          AND mlflow_params_synced_at IS NULL
         """,
         (job_id,),
     )
