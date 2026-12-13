@@ -46,11 +46,23 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      silo:
+        condition: service_healthy
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
       WORKER_TOKEN: ${WORKER_TOKEN:?Set WORKER_TOKEN in Portainer}
       ENABLE_K8S_CONTROLLER: "0"
       MLFLOW_URL: ${MLFLOW_URL:?Set MLFLOW_URL in Portainer}
+
+      # Scribbles artifact storage
+      S3_INTERNAL_ENDPOINT_URL: http://silo:9000
+      S3_PRESIGN_ENDPOINT_URL: http://192.168.1.121:9102
+      S3_BUCKET: scribbles-artifacts
+      S3_REGION: us-east-1
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:?Set S3_ACCESS_KEY_ID in Portainer}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:?Set S3_SECRET_ACCESS_KEY in Portainer}
+      S3_PRESIGN_TTL_SECONDS: "900"
+
     ports:
       - "8181:8000"
     networks:
