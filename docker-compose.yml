@@ -28,6 +28,7 @@ services:
       MINIO_ROOT_PASSWORD: ${SILO_ROOT_PASSWORD:?Set SILO_ROOT_PASSWORD in Portainer}
     ports:
       - "192.168.1.121:9102:9000"
+      - "192.168.1.121:9103:9001"
     volumes:
       - /srv/mallard-cloud/silo:/data
     networks:
