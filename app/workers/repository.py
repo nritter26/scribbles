@@ -672,3 +672,121 @@ def mark_job_datasets_mlflow_synced(
         """,
         (dataset_ids,),
     )
+
+
+def create_job_artifact(
+    conn,
+    *,
+    job_id: int,
+    attempt: int,
+    worker_id: str,
+    name: str,
+    artifact_type: str,
+    bucket: str,
+    object_key: str,
+    content_type: str,
+    size_bytes: int,
+    sha256: str,
+):
+    return conn.execute(
+        """
+        INSERT INTO job_artifacts (
+            job_id,
+            attempt,
+            worker_id,
+            name,
+            artifact_type,
+            bucket,
+            object_key,
+            content_type,
+            size_bytes,
+            sha256,
+            upload_status
+        )
+        VALUES (
+            %s, %s, %s, %s, %s,
+            %s, %s, %s, %s, %s, 'PENDING'
+        )
+        ON CONFLICT (bucket, object_key)
+        DO UPDATE SET
+            worker_id = EXCLUDED.worker_id,
+            content_type = EXCLUDED.content_type,
+            size_bytes = EXCLUDED.size_bytes,
+            sha256 = EXCLUDED.sha256,
+            upload_status = 'PENDING',
+            uploaded_at = NULL,
+            mlflow_synced_at = NULL
+        RETURNING *
+        """,
+        (
+            job_id,
+            attempt,
+            worker_id,
+            name,
+            artifact_type,
+            bucket,
+            object_key,
+            content_type,
+            size_bytes,
+            sha256,
+        ),
+    ).fetchone()
+
+
+def get_job_artifact(
+    conn,
+    artifact_id: int,
+    job_id: int,
+    worker_id: str,
+):
+    return conn.execute(
+        """
+        SELECT *
+        FROM job_artifacts
+        WHERE artifact_id = %s
+          AND job_id = %s
+          AND worker_id = %s
+        """,
+        (artifact_id, job_id, worker_id),
+    ).fetchone()
+
+
+def mark_job_artifact_uploaded(
+    conn,
+    artifact_id: int,
+    job_id: int,
+    worker_id: str,
+):
+    return conn.execute(
+        """
+        UPDATE job_artifacts
+        SET upload_status = 'UPLOADED',
+            uploaded_at = NOW()
+        WHERE artifact_id = %s
+          AND job_id = %s
+          AND worker_id = %s
+          AND upload_status IN ('PENDING', 'UPLOADED')
+        RETURNING *
+        """,
+        (artifact_id, job_id, worker_id),
+    ).fetchone()
+
+
+def mark_job_artifact_failed(
+    conn,
+    artifact_id: int,
+    job_id: int,
+    worker_id: str,
+):
+    return conn.execute(
+        """
+        UPDATE job_artifacts
+        SET upload_status = 'FAILED'
+        WHERE artifact_id = %s
+          AND job_id = %s
+          AND worker_id = %s
+          AND upload_status = 'PENDING'
+        RETURNING *
+        """,
+        (artifact_id, job_id, worker_id),
+    ).fetchone()

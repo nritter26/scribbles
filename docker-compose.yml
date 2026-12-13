@@ -26,6 +26,8 @@ services:
     environment:
       MINIO_ROOT_USER: ${SILO_ROOT_USER:?Set SILO_ROOT_USER in Portainer}
       MINIO_ROOT_PASSWORD: ${SILO_ROOT_PASSWORD:?Set SILO_ROOT_PASSWORD in Portainer}
+    ports:
+      - "192.168.1.121:9102:9000"
     volumes:
       - /srv/mallard-cloud/silo:/data
     networks:

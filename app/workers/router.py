@@ -12,6 +12,13 @@ from fastapi import (
     status,
 )
 
+from urllib.parse import quote
+
+from botocore.exceptions import BotoCoreError, ClientError
+
+from app.storage import get_s3_storage
+from app.storage.s3 import S3ConfigurationError
+
 from app.database import get_conn
 from app.jobs import repository as jobs_repo
 from app.jobs.schemas import JobResponse
@@ -25,7 +32,8 @@ from app.workers.schemas import (
     WorkerDetailResponse,
     WorkerCapacityResponse,
     WorkerHeartbeat,
-    DatasetReport
+    DatasetReport,
+    ArtifactUploadRequest
 )
 from app.integrations.mlflow import MLflowClient, MLflowError
 
@@ -361,3 +369,184 @@ def get_worker_capacity(
     )
 
     return result
+
+
+@router.post("/{worker_id}/jobs/{job_id}/artifacts")
+def request_artifact_upload(
+    worker_id: str,
+    job_id: int,
+    payload: ArtifactUploadRequest,
+    conn=Depends(get_conn),
+):
+    job = _owned_job(conn, worker_id, job_id)
+
+    if job["job_status"] != "RUNNING":
+        raise HTTPException(
+            status_code=409,
+            detail="job is not running",
+        )
+
+    try:
+        storage = get_s3_storage()
+
+        object_key = (
+            f"jobs/{job_id}/attempts/{job['attempt']}/"
+            f"{quote(payload.name, safe='')}"
+        )
+
+        upload = storage.create_upload_url(
+            object_key=object_key,
+            content_type=payload.content_type,
+            sha256=payload.sha256,
+        )
+
+    except (S3ConfigurationError, ValueError) as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="artifact storage is not configured correctly",
+        ) from exc
+
+    except BotoCoreError:
+        logger.exception("Could not generate artifact upload URL")
+        raise HTTPException(
+            status_code=502,
+            detail="could not create artifact upload URL",
+        )
+
+    artifact = workers_repo.create_job_artifact(
+        conn,
+        job_id=job_id,
+        attempt=job["attempt"],
+        worker_id=worker_id,
+        name=payload.name,
+        artifact_type=payload.artifact_type,
+        bucket=storage.bucket,
+        object_key=object_key,
+        content_type=payload.content_type,
+        size_bytes=payload.size_bytes,
+        sha256=payload.sha256,
+    )
+
+    conn.commit()
+
+    return {
+        "artifact_id": artifact["artifact_id"],
+        "attempt": artifact["attempt"],
+        "bucket": artifact["bucket"],
+        "object_key": artifact["object_key"],
+        **upload,
+    }
+
+
+@router.post(
+    "/{worker_id}/jobs/{job_id}/artifacts/{artifact_id}/complete"
+)
+def complete_artifact_upload(
+    worker_id: str,
+    job_id: int,
+    artifact_id: int,
+    conn=Depends(get_conn),
+):
+    job = _owned_job(conn, worker_id, job_id)
+
+    if job["job_status"] != "RUNNING":
+        raise HTTPException(
+            status_code=409,
+            detail="job is not running",
+        )
+
+    artifact = workers_repo.get_job_artifact(
+        conn,
+        artifact_id,
+        job_id,
+        worker_id,
+    )
+
+    if artifact is None:
+        raise HTTPException(
+            status_code=404,
+            detail="artifact not found",
+        )
+
+    if artifact["attempt"] != job["attempt"]:
+        raise HTTPException(
+            status_code=409,
+            detail="artifact belongs to an earlier job attempt",
+        )
+
+    try:
+        storage = get_s3_storage()
+        obj = storage.head_object(artifact["object_key"])
+
+    except ClientError as exc:
+        error_code = exc.response.get("Error", {}).get("Code", "")
+
+        if error_code in {"404", "NoSuchKey", "NotFound"}:
+            raise HTTPException(
+                status_code=409,
+                detail="uploaded object was not found in storage",
+            ) from exc
+
+        logger.exception(
+            "Could not verify artifact %s in Silo",
+            artifact_id,
+        )
+        raise HTTPException(
+            status_code=502,
+            detail="could not verify uploaded artifact",
+        ) from exc
+
+    except (S3ConfigurationError, BotoCoreError):
+        logger.exception(
+            "Could not access Silo for artifact %s",
+            artifact_id,
+        )
+        raise HTTPException(
+            status_code=502,
+            detail="artifact storage is unavailable",
+        )
+
+    actual_size = obj.get("ContentLength")
+    actual_sha256 = obj.get("Metadata", {}).get("sha256")
+
+    if (
+        actual_size != artifact["size_bytes"]
+        or actual_sha256 != artifact["sha256"]
+    ):
+        workers_repo.mark_job_artifact_failed(
+            conn,
+            artifact_id,
+            job_id,
+            worker_id,
+        )
+        conn.commit()
+
+        raise HTTPException(
+            status_code=422,
+            detail="uploaded artifact failed integrity verification",
+        )
+
+    uploaded = workers_repo.mark_job_artifact_uploaded(
+        conn,
+        artifact_id,
+        job_id,
+        worker_id,
+    )
+
+    if uploaded is None:
+        raise HTTPException(
+            status_code=409,
+            detail="artifact cannot be marked as uploaded",
+        )
+
+    conn.commit()
+
+    return {
+        "artifact_id": uploaded["artifact_id"],
+        "name": uploaded["name"],
+        "artifact_type": uploaded["artifact_type"],
+        "size_bytes": uploaded["size_bytes"],
+        "sha256": uploaded["sha256"],
+        "upload_status": uploaded["upload_status"],
+        "uploaded_at": uploaded["uploaded_at"],
+    }

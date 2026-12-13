@@ -1,7 +1,7 @@
 from datetime import datetime
 
 from typing import Any, Literal
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class WorkerHeartbeat(BaseModel):
@@ -125,3 +125,36 @@ class DatasetReport(BaseModel):
         min_length=1,
         max_length=20,
     )
+
+
+class ArtifactUploadRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=255)
+    artifact_type: Literal["model", "checkpoint", "output", "other"]
+    content_type: str = Field(
+        default="application/octet-stream",
+        min_length=1,
+        max_length=255,
+    )
+    size_bytes: int = Field(ge=0, le=5 * 1024 * 1024 * 1024)
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, value: str) -> str:
+        if (
+            value in {".", ".."}
+            or "/" in value
+            or "\\" in value
+            or any(ord(char) < 32 or ord(char) == 127 for char in value)
+        ):
+            raise ValueError("name must be a filename, not a path")
+        return value
+
+    @field_validator("content_type")
+    @classmethod
+    def validate_content_type(cls, value: str) -> str:
+        if "\r" in value or "\n" in value:
+            raise ValueError("invalid content type")
+        return value
