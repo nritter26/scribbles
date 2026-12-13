@@ -1,3 +1,6 @@
+import tempfile
+from pathlib import Path
+
 import numpy as np
 try:
     from .mnist_data import (
@@ -93,6 +96,7 @@ def train_mlp(
     learning_rate: float = 1e-3,
     hidden_size: int = 128,
     seed: int = 42,
+    artifact_path: str | Path | None = None,
 ) -> list[dict[str, float]]:
     if x_train.ndim != 2 or x_train.shape[1] != 784:
         raise ValueError("x_train must have shape (N, 784)")
@@ -207,6 +211,19 @@ def train_mlp(
 
         history.append(metrics)
 
+        if artifact_path is not None:
+            np.savez_compressed(
+                artifact_path,
+                w1=model.w1,
+                b1=model.b1,
+                w2=model.w2,
+                b2=model.b2,
+                input_size=np.array(784),
+                hidden_size=np.array(hidden_size),
+                output_size=np.array(10),
+                seed=np.array(seed),
+            )
+
     return history
 
 
@@ -216,7 +233,11 @@ def trainer() -> None:
 
     config = json.load(sys.stdin)
 
-    print("Loading MNIST dataset...", file=sys.stderr, flush=True)
+    print(
+        "Loading MNIST dataset...",
+        file=sys.stderr,
+        flush=True,
+    )
 
     x_train, y_train, x_test, y_test = load_mnist()
 
@@ -236,6 +257,16 @@ def trainer() -> None:
             }),
             flush=True,
         )
+
+    # Create a temporary model artifact.
+    # ArtifactSink removes it after a successful upload.
+    with tempfile.NamedTemporaryFile(
+        prefix="scribbles-mnist-",
+        suffix=".npz",
+        delete=False,
+    ) as temp_file:
+        artifact_path = Path(temp_file.name)
+
     history = train_mlp(
         x_train=x_train,
         y_train=y_train,
@@ -246,6 +277,7 @@ def trainer() -> None:
         learning_rate=config.get("learning_rate", 1e-3),
         hidden_size=config.get("hidden_size", 128),
         seed=config.get("seed", 42),
+        artifact_path=artifact_path,
     )
 
     for metrics in history:
@@ -257,6 +289,9 @@ def trainer() -> None:
             "loss_test",
             "accuracy_test",
         ):
+            if key not in metrics:
+                continue
+
             print(
                 json.dumps({
                     "key": key,
@@ -265,6 +300,21 @@ def trainer() -> None:
                 }),
                 flush=True,
             )
+
+    # Tell the worker to upload the model.
+    print(
+        json.dumps({
+            "event": "artifact",
+            "artifact": {
+                "path": str(artifact_path),
+                "name": "mnist-mlp.npz",
+                "artifact_type": "model",
+                "content_type": "application/octet-stream",
+                "remove_after_upload": True,
+            },
+        }),
+        flush=True,
+    )
 
 
 if __name__ == "__main__":

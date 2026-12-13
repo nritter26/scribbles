@@ -84,3 +84,30 @@ def test_training_returns_test_metrics():
         assert np.isfinite(metrics["accuracy_test"])
 
         assert 0.0 <= metrics["accuracy_test"] <= 1.0
+
+
+def test_training_exports_model_artifact(tmp_path):
+    x, y = make_synthetic_dataset()
+    artifact_path = tmp_path / "mnist-model.npz"
+
+    history = train_mlp(
+        x_train=x,
+        y_train=y,
+        epochs=2,
+        batch_size=16,
+        hidden_size=32,
+        seed=42,
+        artifact_path=artifact_path,
+    )
+
+    assert len(history) == 2
+    assert artifact_path.exists()
+
+    with np.load(artifact_path) as model:
+        assert model["w1"].shape == (784, 32)
+        assert model["b1"].shape == (1, 32)
+        assert model["w2"].shape == (32, 10)
+        assert model["b2"].shape == (1, 10)
+        assert model["input_size"] == 784
+        assert model["hidden_size"] == 32
+        assert model["output_size"] == 10

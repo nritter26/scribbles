@@ -49,6 +49,7 @@ def run_job(
     on_metric: Callable[[dict[str, Any]], None] | None = None,
     check_status: Callable[[], str] | None = None,
     on_dataset: Callable[[dict[str, Any]], None] | None = None,
+    on_artifact: Callable[[dict[str, Any]], None] | None = None,
 ) -> tuple[int, str]:
     """Run one job's trainer, monitoring cancellation and ownership"""
     config: dict[str, Any] = job["config"]
@@ -151,6 +152,16 @@ def run_job(
                     else:
                         print(event, flush=True)
 
+                elif event_type == "artifact":
+                    artifact = event.get("artifact")
+
+                    if not isinstance(artifact, dict):
+                        raise ValueError("invalid trainer artifact event")
+
+                    if on_artifact is not None:
+                        on_artifact(artifact)
+                    else:
+                        print(event, flush=True)
                 else:
                     raise ValueError(f"unknown trainer event: {event_type}")
 

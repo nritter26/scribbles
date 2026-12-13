@@ -4,6 +4,8 @@ from dataclasses import dataclass
 from functools import lru_cache
 from urllib.parse import urlsplit
 
+import hashlib
+
 import boto3
 from botocore.config import Config
 
@@ -185,6 +187,34 @@ class S3Storage:
             Bucket=self.bucket,
             Key=object_key,
         )
+
+    def verify_object(
+        self,
+        object_key: str,
+        chunk_size: int = 1024 * 1024,
+    ) -> dict:
+        """Stream an object and independently calculate its SHA-256."""
+
+        response = self.client.get_object(
+            Bucket=self.bucket,
+            Key=object_key,
+        )
+
+        body = response["Body"]
+        digest = hashlib.sha256()
+        actual_size = 0
+
+        try:
+            while chunk := body.read(chunk_size):
+                digest.update(chunk)
+                actual_size += len(chunk)
+        finally:
+            body.close()
+
+        return {
+            "ContentLength": actual_size,
+            "SHA256": digest.hexdigest(),
+        }
 
     def check_connection(self) -> None:
         """Verify that the configured bucket is accessible."""

@@ -1,3 +1,7 @@
+import hashlib
+
+from app.jobs import repository as jobs_repo
+
 import os
 from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock
@@ -379,3 +383,159 @@ def test_heartbeat_accepts_missing_vram(
 
     assert response.status_code == 204
     assert calls["available_vram_mb"] is None
+
+
+def test_complete_artifact_upload_verifies_actual_content(
+    client, auth_headers, conn, monkeypatch
+):
+    payload = b"trained model artifact"
+    digest = hashlib.sha256(payload).hexdigest()
+
+    job = {
+        "job_id": 42,
+        "worker_id": "test-worker",
+        "job_status": "RUNNING",
+        "attempt": 1,
+    }
+
+    artifact = {
+        "artifact_id": 123,
+        "job_id": 42,
+        "worker_id": "test-worker",
+        "attempt": 1,
+        "name": "model.npz",
+        "artifact_type": "model",
+        "object_key": "jobs/42/attempts/1/model.npz",
+        "size_bytes": len(payload),
+        "sha256": digest,
+        "upload_status": "PENDING",
+    }
+
+    uploaded = {
+        **artifact,
+        "upload_status": "UPLOADED",
+        "uploaded_at": datetime.now(timezone.utc),
+    }
+
+    class FakeStorage:
+        def verify_object(self, object_key):
+            assert object_key == artifact["object_key"]
+            return {
+                "ContentLength": len(payload),
+                "SHA256": digest,
+            }
+
+    monkeypatch.setattr(
+        jobs_repo,
+        "get_job",
+        lambda conn, job_id: job,
+    )
+    monkeypatch.setattr(
+        workers_repo,
+        "get_job_artifact",
+        lambda *args: artifact,
+    )
+    monkeypatch.setattr(
+        workers_repo,
+        "mark_job_artifact_uploaded",
+        lambda *args: uploaded,
+    )
+    monkeypatch.setattr(
+        "app.workers.router.get_s3_storage",
+        lambda: FakeStorage(),
+    )
+
+    response = client.post(
+        "/workers/test-worker/jobs/42/artifacts/123/complete",
+        headers=auth_headers,
+    )
+
+    assert response.status_code == 200
+
+    data = response.json()
+
+    assert data["artifact_id"] == 123
+    assert data["upload_status"] == "UPLOADED"
+    assert data["sha256"] == digest
+
+    conn.commit.assert_called_once()
+
+
+def test_complete_artifact_upload_rejects_checksum_mismatch(
+    client, auth_headers, conn, monkeypatch
+):
+    payload = b"expected model content"
+    digest = hashlib.sha256(payload).hexdigest()
+
+    job = {
+        "job_id": 42,
+        "worker_id": "test-worker",
+        "job_status": "RUNNING",
+        "attempt": 1,
+    }
+
+    artifact = {
+        "artifact_id": 123,
+        "job_id": 42,
+        "worker_id": "test-worker",
+        "attempt": 1,
+        "name": "model.npz",
+        "artifact_type": "model",
+        "object_key": "jobs/42/attempts/1/model.npz",
+        "size_bytes": len(payload),
+        "sha256": digest,
+        "upload_status": "PENDING",
+    }
+
+    class FakeStorage:
+        def verify_object(self, object_key):
+            return {
+                "ContentLength": len(payload),
+                "SHA256": "0" * 64,
+            }
+
+    monkeypatch.setattr(
+        jobs_repo,
+        "get_job",
+        lambda conn, job_id: job,
+    )
+    monkeypatch.setattr(
+        workers_repo,
+        "get_job_artifact",
+        lambda *args: artifact,
+    )
+
+    failed = MagicMock(return_value=artifact)
+
+    monkeypatch.setattr(
+        workers_repo,
+        "mark_job_artifact_failed",
+        failed,
+    )
+
+    uploaded = MagicMock()
+
+    monkeypatch.setattr(
+        workers_repo,
+        "mark_job_artifact_uploaded",
+        uploaded,
+    )
+
+    monkeypatch.setattr(
+        "app.workers.router.get_s3_storage",
+        lambda: FakeStorage(),
+    )
+
+    response = client.post(
+        "/workers/test-worker/jobs/42/artifacts/123/complete",
+        headers=auth_headers,
+    )
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == (
+        "uploaded artifact failed integrity verification"
+    )
+
+    failed.assert_called_once()
+    uploaded.assert_not_called()
+    conn.commit.assert_called_once()

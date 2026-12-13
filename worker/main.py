@@ -13,6 +13,7 @@ from concurrent.futures import (
 
 import httpx
 
+from worker.artifacts import ArtifactSink
 from worker.runner import run_job, JobCancelled, JobOwnershipLost
 from dotenv import load_dotenv
 load_dotenv()
@@ -324,6 +325,7 @@ def execute_job(client: httpx.Client, job: dict) -> None:
     job_id = job["job_id"]
     sink = MetricSink(client, job_id)
     dataset_sink = DatasetSink(client, job_id)
+    artifact_sink = ArtifactSink(client, WORKER_ID, job_id)
 
     log.info("starting job %s", job_id)
 
@@ -332,6 +334,7 @@ def execute_job(client: httpx.Client, job: dict) -> None:
             job,
             on_metric=sink.add,
             on_dataset=dataset_sink.add,
+            on_artifact=artifact_sink.add,
             check_status=lambda: check_job_status(client, job_id),
         )
 
